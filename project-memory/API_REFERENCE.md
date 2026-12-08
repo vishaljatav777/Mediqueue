@@ -56,7 +56,33 @@
 - **Request Body:** `{ name?, isActive? }`
 - **Response (`200 OK`):** `{ department }`
 
-## Planned Endpoints (Next)
-- `GET /api/queues/public` & `GET /api/tokens/track` (public, PII-safe)
-- `POST /api/tokens` (`receptionist`, `admin` — transactional)
-- `PATCH /api/tokens/:id/status` (`doctor`, `receptionist`, `admin` — transactional + audit log + sanitized Socket.IO broadcast)
+### `GET /api/queues/public`
+- **Auth:** Public
+- **Query:** `departmentId?`
+- **Response (`200 OK`):** `{ queueDate, tokens: [...] }` (allowlist-sanitized via `sanitizePublicToken`; zero PII)
+- **Files:** `server/src/routes/token.routes.js`, `server/src/controllers/token.controller.js`, `server/src/services/token.service.js`, `server/src/validators/token.validator.js`
+
+### `GET /api/tokens/track`
+- **Auth:** Public
+- **Query:** `tokenNumber` (e.g., `GEN-001`)
+- **Response (`200 OK`):** `{ token, aheadCount }` (allowlist-sanitized; zero PII)
+
+### `GET /api/tokens`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')`
+- **Query:** `departmentId?`, `status?`, `date?` (`YYYY-MM-DD`; doctors with an assigned `departmentId` are scoped to their department)
+- **Response (`200 OK`):** `{ tokens: [...] }`
+
+### `POST /api/tokens`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist')`
+- **Request Body:** `{ departmentId, patientName, patientPhone, priority?, notes? }`
+- **Response (`201 Created`):** `{ token }` (runs inside `withTransaction` locking `queue_counters`, records `TOKEN_ISSUED` audit log, emits sanitized `queue:token_issued`)
+
+### `POST /api/tokens/call-next`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')`
+- **Request Body:** `{ departmentId }`
+- **Response (`200 OK`):** `{ token }` (locks next waiting token by priority/sequence inside `withTransaction`, emits sanitized `queue:token_updated`)
+
+### `PATCH /api/tokens/:id/status`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')`
+- **Request Body:** `{ status, assignedDoctorId?, notes? }` (validates state machine transitions & doctor RBAC scope; records `TOKEN_STATUS_UPDATED` audit log; emits sanitized `queue:token_updated`)
+- **Response (`200 OK`):** `{ token }`

@@ -1,0 +1,64 @@
+import { Router } from 'express';
+import { authenticate, authorize } from '../middleware/auth.js';
+import { validate } from '../middleware/validate.js';
+import {
+  callNextTokenSchema,
+  issueTokenSchema,
+  listStaffTokensSchema,
+  publicQueuesQuerySchema,
+  trackTokenQuerySchema,
+  updateTokenStatusSchema,
+} from '../validators/token.validator.js';
+import { createTokenController } from '../controllers/token.controller.js';
+
+export function createQueuePublicRouter({ tokenService }) {
+  const router = Router();
+  const controller = createTokenController(tokenService);
+
+  router.get('/public', validate(publicQueuesQuerySchema), controller.listPublicQueues);
+
+  return router;
+}
+
+export function createTokenRouter({ tokenService }) {
+  const router = Router();
+  const controller = createTokenController(tokenService);
+
+  // Public PII-safe tracker
+  router.get('/track', validate(trackTokenQuerySchema), controller.trackPublicToken);
+
+  // Protected staff operations
+  router.get(
+    '/',
+    authenticate,
+    authorize('admin', 'receptionist', 'doctor'),
+    validate(listStaffTokensSchema),
+    controller.listStaffTokens
+  );
+
+  router.post(
+    '/',
+    authenticate,
+    authorize('admin', 'receptionist'),
+    validate(issueTokenSchema),
+    controller.issueToken
+  );
+
+  router.post(
+    '/call-next',
+    authenticate,
+    authorize('admin', 'receptionist', 'doctor'),
+    validate(callNextTokenSchema),
+    controller.callNextToken
+  );
+
+  router.patch(
+    '/:id/status',
+    authenticate,
+    authorize('admin', 'receptionist', 'doctor'),
+    validate(updateTokenStatusSchema),
+    controller.updateTokenStatus
+  );
+
+  return router;
+}

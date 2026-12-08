@@ -10,3 +10,6 @@
 - Implemented `audit.service.js`, `auth.service.js`, `department.service.js`, Zod validators, controllers, and `/api/auth`, `/api/staff`, and `/api/departments` routes with JWT + backend RBAC.
 - Wired `StaffLoginPage.jsx` and `StaffDashboardPage.jsx` to live auth, department, and staff APIs (`client/src/services/api.js`).
 - Verified `npm --prefix server test` (14/14 passing) and `npm --prefix client run build` (passing).
+- Implemented transactional token & queue backend (`token.validator.js`, `token.service.js`, `token.controller.js`, `token.routes.js`): `queue_counters` row locking, strict status transition machine, doctor department RBAC, `audit_logs` writes, and allowlist-sanitized Socket.IO broadcasts (`queue:token_issued`, `queue:token_updated`).
+- Wired `PublicQueuePage.jsx` (live board, department filter, token tracker) and `StaffDashboardPage.jsx` (token issuance, call-next, consultation status workflow).
+- Added `token.service.test.js` and `token.routes.test.js`; verified 22/22 backend tests and `vite build`.

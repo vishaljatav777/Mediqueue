@@ -20,3 +20,10 @@
 - **Alternatives Considered:** Blocklist-based field deletion (unsafe for future schema additions) and `MAX(sequence_number) + 1` on `tokens` (prone to race conditions/phantom reads).
 - **Files Affected:** `server/src/socket/sanitizer.js`, `server/migrations/001_initial_schema.sql`
 - **Consequences:** All real-time public events and token issuance paths have clear, testable invariants.
+
+## 2026-12-08 — Strict Token State Machine & Doctor Department Scoping
+- **Decision:** Enforced an explicit `ALLOWED_STATUS_TRANSITIONS` state machine and `DOCTOR_ALLOWED_TARGET_STATUSES` + `departmentId` scope checks inside `token.service.js` transactions.
+- **Reason:** Prevents invalid/out-of-order queue mutations (e.g., modifying `completed` or `cancelled` tokens) and ensures doctors only advance tokens within their assigned clinical department.
+- **Alternatives Considered:** Allowing free-form status updates on `PATCH /api/tokens/:id/status` (rejected due to data integrity and auditability risks).
+- **Files Affected:** `server/src/services/token.service.js`, `server/tests/token.service.test.js`
+- **Consequences:** All queue transitions are atomic, auditable, and safe under concurrent staff actions.

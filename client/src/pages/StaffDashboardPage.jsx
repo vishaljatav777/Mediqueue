@@ -1,23 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { Building2, Shield, Users } from 'lucide-react';
+import { Building2, ClipboardList, PhoneCall, Shield, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import {
+  callNextToken,
   createDepartment,
   createStaffUser,
   fetchAllDepartments,
   fetchCurrentStaff,
   fetchDepartments,
+  fetchStaffTokens,
   fetchStaffUsers,
+  issueToken,
   updateDepartment,
   updateStaffStatus,
+  updateTokenStatus,
 } from '../services/api.js';
+import { getSocket } from '../services/socket.js';
 
 export function StaffDashboardPage() {
   const { isAuthenticated, token, user, logout } = useAuth();
   const [profile, setProfile] = useState(user);
   const [departments, setDepartments] = useState([]);
   const [staffList, setStaffList] = useState([]);
+  const [queueTokens, setQueueTokens] = useState([]);
+  const [selectedDeptId, setSelectedDeptId] = useState('');
   const [error, setError] = useState('');
   const [deptForm, setDeptForm] = useState({ code: '', name: '' });
   const [staffForm, setStaffForm] = useState({
@@ -27,6 +34,33 @@ export function StaffDashboardPage() {
     role: 'receptionist',
     departmentId: '',
   });
+  const [tokenForm, setTokenForm] = useState({
+    departmentId: '',
+    patientName: '',
+    patientPhone: '',
+    priority: 'normal',
+    notes: '',
+  });
+
+  const refreshTokens = useCallback(
+    async (deptFilter) => {
+      if (!token) return;
+      try {
+        const res = await fetchStaffTokens(
+          { departmentId: deptFilter ? Number(deptFilter) : undefined },
+          token
+        );
+        setQueueTokens(res.tokens || []);
+      } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          logout();
+          return;
+        }
+        setError(err.message || 'Failed to load tokens');
+      }
+    },
+    [token, logout]
+  );
 
   useEffect(() => {
     if (!token) return;
@@ -38,6 +72,9 @@ export function StaffDashboardPage() {
         if (!active) return;
         setProfile(meRes.user);
 
+        const defaultDept = meRes.user.departmentId ? String(meRes.user.departmentId) : '';
+        setSelectedDeptId(defaultDept);
+
         if (meRes.user.role === 'admin') {
           const [deptRes, staffRes] = await Promise.all([
             fetchAllDepartments(token),
@@ -46,10 +83,15 @@ export function StaffDashboardPage() {
           if (!active) return;
           setDepartments(deptRes.departments);
           setStaffList(staffRes.staff);
+          if (deptRes.departments[0]) {
+            setTokenForm((f) => ({ ...f, departmentId: f.departmentId || String(deptRes.departments[0].id) }));
+          }
         } else {
           const deptRes = await fetchDepartments();
           if (!active) return;
           setDepartments(deptRes.departments);
+          const initialDept = defaultDept || (deptRes.departments[0] ? String(deptRes.departments[0].id) : '');
+          setTokenForm((f) => ({ ...f, departmentId: f.departmentId || initialDept }));
         }
       } catch (err) {
         if (!active) return;
@@ -67,8 +109,70 @@ export function StaffDashboardPage() {
     };
   }, [token, logout]);
 
+  useEffect(() => {
+    if (!token) return;
+    refreshTokens(selectedDeptId);
+
+    const socket = getSocket();
+    const onQueueChange = () => refreshTokens(selectedDeptId);
+    socket.on('queue:token_issued', onQueueChange);
+    socket.on('queue:token_updated', onQueueChange);
+    socket.connect();
+
+    return () => {
+      socket.off('queue:token_issued', onQueueChange);
+      socket.off('queue:token_updated', onQueueChange);
+      socket.disconnect();
+    };
+  }, [token, selectedDeptId, refreshTokens]);
+
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
+  }
+
+  async function handleIssueToken(event) {
+    event.preventDefault();
+    setError('');
+    try {
+      await issueToken(
+        {
+          ...tokenForm,
+          departmentId: Number(tokenForm.departmentId),
+          notes: tokenForm.notes || undefined,
+        },
+        token
+      );
+      setTokenForm((f) => ({ ...f, patientName: '', patientPhone: '', priority: 'normal', notes: '' }));
+      await refreshTokens(selectedDeptId);
+    } catch (err) {
+      setError(err.message || 'Failed to issue token');
+    }
+  }
+
+  async function handleCallNext() {
+    setError('');
+    const targetDept = Number(selectedDeptId || profile?.departmentId || departments[0]?.id);
+    if (!targetDept) {
+      setError('Select a department first');
+      return;
+    }
+
+    try {
+      await callNextToken(targetDept, token);
+      await refreshTokens(selectedDeptId);
+    } catch (err) {
+      setError(err.message || 'Failed to call next token');
+    }
+  }
+
+  async function handleStatusAction(tokenId, status) {
+    setError('');
+    try {
+      await updateTokenStatus(tokenId, { status }, token);
+      await refreshTokens(selectedDeptId);
+    } catch (err) {
+      setError(err.message || 'Failed to update token status');
+    }
   }
 
   async function handleCreateDepartment(event) {
@@ -128,6 +232,8 @@ export function StaffDashboardPage() {
     }
   }
 
+  const canIssueTokens = profile?.role === 'admin' || profile?.role === 'receptionist';
+
   return (
     <section className="space-y-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -155,6 +261,182 @@ export function StaffDashboardPage() {
           {error}
         </div>
       ) : null}
+
+      {canIssueTokens ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center gap-2 text-slate-900">
+            <ClipboardList className="h-5 w-5 text-teal-700" />
+            <h2 className="text-lg font-semibold">Issue Patient Token</h2>
+          </div>
+
+          <form onSubmit={handleIssueToken} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <select
+              required
+              value={tokenForm.departmentId}
+              onChange={(e) => setTokenForm((f) => ({ ...f, departmentId: e.target.value }))}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">Select department</option>
+              {departments
+                .filter((d) => d.isActive)
+                .map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+            </select>
+            <input
+              type="text"
+              required
+              value={tokenForm.patientName}
+              onChange={(e) => setTokenForm((f) => ({ ...f, patientName: e.target.value }))}
+              placeholder="Patient full name"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="tel"
+              required
+              value={tokenForm.patientPhone}
+              onChange={(e) => setTokenForm((f) => ({ ...f, patientPhone: e.target.value }))}
+              placeholder="Phone number"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <select
+              value={tokenForm.priority}
+              onChange={(e) => setTokenForm((f) => ({ ...f, priority: e.target.value }))}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="normal">Normal</option>
+              <option value="priority">Priority</option>
+              <option value="emergency">Emergency</option>
+            </select>
+            <button
+              type="submit"
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            >
+              Generate Token
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-slate-900">
+            <PhoneCall className="h-5 w-5 text-teal-700" />
+            <h2 className="text-lg font-semibold">Today&apos;s Queue</h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {!(profile?.role === 'doctor' && profile?.departmentId) ? (
+              <select
+                value={selectedDeptId}
+                onChange={(e) => setSelectedDeptId(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              >
+                <option value="">All Departments</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <button
+              type="button"
+              onClick={handleCallNext}
+              className="rounded-lg bg-teal-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-teal-800"
+            >
+              Call Next
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+              <tr>
+                <th className="py-2 pr-4">Token</th>
+                <th className="py-2 pr-4">Patient</th>
+                <th className="py-2 pr-4">Phone</th>
+                <th className="py-2 pr-4">Priority</th>
+                <th className="py-2 pr-4">Status</th>
+                <th className="py-2">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {queueTokens.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-500">
+                    No tokens recorded today for the selected view.
+                  </td>
+                </tr>
+              ) : (
+                queueTokens.map((item) => (
+                  <tr key={item.id}>
+                    <td className="py-2.5 pr-4 font-semibold text-teal-800">{item.tokenNumber}</td>
+                    <td className="py-2.5 pr-4 text-slate-900">{item.patientName}</td>
+                    <td className="py-2.5 pr-4 text-slate-600">{item.patientPhone}</td>
+                    <td className="py-2.5 pr-4 uppercase text-slate-700">{item.priority}</td>
+                    <td className="py-2.5 pr-4 uppercase text-slate-700">
+                      {item.status.replace('_', ' ')}
+                    </td>
+                    <td className="flex flex-wrap gap-1.5 py-2.5">
+                      {item.status === 'waiting' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusAction(item.id, 'called')}
+                          className="rounded bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                        >
+                          Call
+                        </button>
+                      ) : null}
+                      {item.status === 'called' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusAction(item.id, 'in_consultation')}
+                          className="rounded bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                        >
+                          Start
+                        </button>
+                      ) : null}
+                      {item.status === 'in_consultation' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusAction(item.id, 'completed')}
+                          className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          Complete
+                        </button>
+                      ) : null}
+                      {item.status === 'waiting' || item.status === 'called' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusAction(item.id, 'skipped')}
+                          className="rounded bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                        >
+                          Skip
+                        </button>
+                      ) : null}
+                      {canIssueTokens &&
+                      item.status !== 'completed' &&
+                      item.status !== 'cancelled' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusAction(item.id, 'cancelled')}
+                          className="rounded bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                        >
+                          Cancel
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex items-center gap-2 text-slate-900">
