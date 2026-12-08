@@ -1,22 +1,20 @@
 # Current Task
 
 ## Current Development Objective
-Scaffold the MediQueue `server/` and `client/` workspaces, design the initial MySQL schema, verify baseline tests and build, and sync repository state with GitHub.
+Implement Staff Authentication & RBAC, Department APIs, Database Migration/Seed Execution, and Frontend Staff Login/Console integration.
 
 ## Files Currently Being Modified
-- `package.json`, `.gitignore`
-- `server/**` (Express app, middleware, Socket.IO sanitizer, MySQL pool/migration, unit tests)
-- `client/**` (React + Vite + Tailwind CSS v4 shell, API/Socket services, AuthContext, pages)
+- `server/src/services/*`, `server/src/controllers/*`, `server/src/routes/*`, `server/src/validators/*`, `server/src/db/seed.js`, `server/src/app.js`, `server/tests/*`
+- `client/src/services/api.js`, `client/src/pages/StaffLoginPage.jsx`, `client/src/pages/StaffDashboardPage.jsx`
 - `project-memory/*.md`
 
 ## Current Implementation State
-- Git linked to `https://github.com/vishaljatav777/Mediqueue.git` (`main`).
-- Backend foundation scaffolded; 8/8 unit tests pass (`node --test`).
-- Frontend foundation scaffolded; `vite build` succeeds.
-- Initial MySQL migration (`001_initial_schema.sql`) authored; awaiting local `.env` and MySQL run.
+- MySQL migration (`001_initial_schema.sql`) applied and default departments seeded.
+- Auth, RBAC, Staff, Department, and Audit backend modules implemented and verified with 14/14 passing tests.
+- Frontend login and staff console wired and verified via `vite build`.
 
 ## Immediate Blockers
-- None for code development. Running `npm run migrate` locally requires creating `server/.env` from `server/.env.example` with local MySQL credentials.
+- None. (To seed an initial admin locally, add `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to `server/.env` and run `npm run seed`.)
 
 ## Next Action
-Implement Staff Authentication & RBAC (`POST /api/auth/login`, `GET /api/auth/me`, `staff_users` service, and seed/admin bootstrap) plus Department & Queue foundations.
+Implement the Transactional Token & Queue Service (`POST /api/tokens` with `queue_counters` locking, `GET /api/queues/public`, `PATCH /api/tokens/:id/status`, `audit_logs`, and sanitized `emitPublicQueueUpdate` broadcasts) plus automated tests.

@@ -1,7 +1,6 @@
 # Next Steps
 
-1. **Staff Authentication & RBAC Module:** Implement `auth` service/controller/routes (`POST /api/auth/login`, `GET /api/auth/me`) using `bcryptjs` + `jsonwebtoken`, department listing (`GET /api/departments`), and automated unit/integration tests.
-2. **Database Bootstrap & Seeding:** Add an idempotent seed script (`departments` + initial `admin` via env config) and run `001_initial_schema.sql` against MySQL 8.0.
-3. **Transactional Token & Queue Service:** Implement `POST /api/tokens` (locking `queue_counters` in `withTransaction`), `GET /api/queues/public`, and `PATCH /api/tokens/:id/status` with `audit_logs` writes and sanitized `emitPublicQueueUpdate` broadcasts.
-4. **Frontend Dashboards & Live Queue UI:** Connect `StaffLoginPage`, Receptionist token issuance & queue control, Doctor consultation workflow, and real-time `PublicQueuePage` updates.
-5. **Security & Concurrency Verification:** Add integration tests verifying transaction rollback, duplicate-free concurrent token numbering, RBAC boundaries (`receptionist` vs `doctor` vs `admin`), and Socket.IO PII sanitization.
+1. **Transactional Token & Queue Service:** Implement `POST /api/tokens` (locking `queue_counters` in `withTransaction`), `GET /api/queues/public`, `GET /api/tokens/track` (PII-safe), and `PATCH /api/tokens/:id/status` with `audit_logs` writes and sanitized `emitPublicQueueUpdate` broadcasts.
+2. **Token & Queue Automated Tests:** Test transactional token numbering, status transition rules, doctor/receptionist RBAC boundaries, audit trail inserts, and Socket.IO PII sanitization.
+3. **Frontend Queue & Token Views:** Build Receptionist token issuance & call-next controls, Doctor consultation workflow, and real-time `PublicQueuePage` token board subscribed to Socket.IO updates.
+4. **End-to-End Verification:** Verify live API + Socket.IO + MySQL flow across public display, receptionist, and doctor roles.

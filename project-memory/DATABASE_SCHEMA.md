@@ -1,6 +1,6 @@
 # Database Schema
 
-> **Status:** Initial schema (`001_initial_schema.sql`) created; pending execution against a live MySQL 8.0 database.
+> **Status:** Initial schema (`001_initial_schema.sql`) applied to local MySQL 8.0 and default departments seeded via `server/src/db/seed.js`.
 
 ## Design Constraints
 - **Engine:** MySQL 8.0 (`InnoDB`, `utf8mb4_unicode_ci`)
@@ -69,4 +69,5 @@
 - Indexes: `idx_audit_logs_entity (entity_type, entity_id)`, `idx_audit_logs_created_at (created_at)`
 
 ## Migration History
-- `001_initial_schema.sql` — Authored 2026-12-08 (pending execution on local MySQL).
+- `001_initial_schema.sql` — Authored & applied 2026-12-08 via `npm --prefix server run migrate`.
+- `seed.js` — Executed 2026-12-08; seeded default departments (`GEN`, `CARD`, `PED`, `ORTH`). Admin user seed skipped pending `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` in `server/.env`.

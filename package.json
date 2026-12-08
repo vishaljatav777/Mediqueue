@@ -8,6 +8,7 @@
     "dev:client": "npm --prefix client run dev",
     "test:server": "npm --prefix server test",
     "build:client": "npm --prefix client run build",
-    "migrate": "npm --prefix server run migrate"
+    "migrate": "npm --prefix server run migrate",
+    "seed": "npm --prefix server run seed"
   }
 }

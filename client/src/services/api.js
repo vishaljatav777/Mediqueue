@@ -38,3 +38,39 @@ export async function apiRequest(path, { method = 'GET', body, token } = {}) {
 export function fetchHealth() {
   return apiRequest('/health');
 }
+
+export function loginStaff(credentials) {
+  return apiRequest('/auth/login', { method: 'POST', body: credentials });
+}
+
+export function fetchCurrentStaff(token) {
+  return apiRequest('/auth/me', { token });
+}
+
+export function fetchDepartments() {
+  return apiRequest('/departments');
+}
+
+export function fetchAllDepartments(token) {
+  return apiRequest('/departments/all', { token });
+}
+
+export function createDepartment(payload, token) {
+  return apiRequest('/departments', { method: 'POST', body: payload, token });
+}
+
+export function updateDepartment(id, payload, token) {
+  return apiRequest(`/departments/${id}`, { method: 'PATCH', body: payload, token });
+}
+
+export function fetchStaffUsers(token) {
+  return apiRequest('/staff', { token });
+}
+
+export function createStaffUser(payload, token) {
+  return apiRequest('/staff', { method: 'POST', body: payload, token });
+}
+
+export function updateStaffStatus(id, isActive, token) {
+  return apiRequest(`/staff/${id}/status`, { method: 'PATCH', body: { isActive }, token });
+}
