@@ -1,17 +1,22 @@
 # Current Task
 
 ## Current Development Objective
-Initialize `/project-memory/` in `c:\Project\Mediqueue` and establish baseline context for building MediQueue.
+Scaffold the MediQueue `server/` and `client/` workspaces, design the initial MySQL schema, verify baseline tests and build, and sync repository state with GitHub.
 
 ## Files Currently Being Modified
-- `project-memory/*.md` (initial creation)
+- `package.json`, `.gitignore`
+- `server/**` (Express app, middleware, Socket.IO sanitizer, MySQL pool/migration, unit tests)
+- `client/**` (React + Vite + Tailwind CSS v4 shell, API/Socket services, AuthContext, pages)
+- `project-memory/*.md`
 
 ## Current Implementation State
-- Workspace was empty (`c:\Project\Mediqueue` contained no files).
-- Persistent project memory files have been created reflecting the confirmed stack and security invariants.
+- Git linked to `https://github.com/vishaljatav777/Mediqueue.git` (`main`).
+- Backend foundation scaffolded; 8/8 unit tests pass (`node --test`).
+- Frontend foundation scaffolded; `vite build` succeeds.
+- Initial MySQL migration (`001_initial_schema.sql`) authored; awaiting local `.env` and MySQL run.
 
 ## Immediate Blockers
-- None. Awaiting user confirmation of initial domain/architecture requirements or next feature request.
+- None for code development. Running `npm run migrate` locally requires creating `server/.env` from `server/.env.example` with local MySQL credentials.
 
 ## Next Action
-Confirm MediQueue domain scope (roles, queue structure, check-in flow) and scaffold the backend (`Node.js`/`Express`/`Socket.IO`/`MySQL`) and frontend (`React`/`Vite`/`Tailwind CSS`) workspaces.
+Implement Staff Authentication & RBAC (`POST /api/auth/login`, `GET /api/auth/me`, `staff_users` service, and seed/admin bootstrap) plus Department & Queue foundations.

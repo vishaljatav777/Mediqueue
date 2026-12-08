@@ -1,29 +1,33 @@
 # Architecture
 
-> **Status:** Greenfield workspace. Architecture below reflects the baseline stack and security constraints; concrete module paths will be documented as code is implemented.
+## Workspace Layout
+- `server/` — Node.js + Express + Socket.IO + MySQL backend (`ESM`)
+- `client/` — React 19 + Vite 6 + Tailwind CSS v4 frontend (`ESM`)
+- `project-memory/` — Persistent engineering memory
 
-## Frontend Architecture (Planned)
-- **Framework:** React + Vite
-- **Styling:** Tailwind CSS
-- **Communication:** REST API client for commands/queries + Socket.IO client for live queue updates
+## Frontend Architecture
+- **Entry & Routing:** `client/src/main.jsx` -> `client/src/App.jsx` (`BrowserRouter` with `/`, `/login`, `/staff`)
+- **State & Auth:** `client/src/context/AuthContext.jsx` stores session metadata in `sessionStorage`; authorization is always enforced on the backend.
+- **Communication:**
+  - REST client (`client/src/services/api.js`) with typed `ApiError`
+  - Socket.IO singleton (`client/src/services/socket.js`) connecting to `VITE_SOCKET_URL`
 
-## Backend Architecture (Planned)
-- **Runtime & Framework:** Node.js + Express
-- **Structure:** Layered separation between routes, input validation middleware, auth/RBAC middleware, controllers, services, and MySQL data access
-- **Error Handling:** Centralized Express error middleware
+## Backend Architecture
+- **App Factory vs. Entrypoint:** `server/src/app.js` exports `createApp()` for isolated HTTP testing; `server/src/server.js` validates environment config (`loadEnv`), initializes the MySQL pool, mounts Socket.IO, and handles graceful shutdown.
+- **Middleware Pipeline:** `helmet()` -> `cors({ origin: CLIENT_ORIGIN })` -> `express.json()` -> `/api/*` routes -> `notFoundHandler` -> `errorHandler`.
+- **Validation & Auth:**
+  - `server/src/middleware/validate.js` validates `body`, `params`, and `query` with Zod schemas.
+  - `server/src/middleware/auth.js` verifies JWT Bearer tokens (`authenticate`) and enforces role membership (`authorize(...roles)`).
+- **Logging & Errors:** `server/src/utils/logger.js` outputs structured JSON and recursively redacts PII/secret keys (`patient_phone`, `phone`, `password`, `authorization`, `jwt`, `secret`).
 
-## Database Architecture (Planned)
-- **Engine:** MySQL
-- **Access:** Parameterized SQL queries
-- **Integrity:** Explicit database transactions for token generation and queue state mutations; audit trail preservation
+## Database Architecture
+- **Engine & Driver:** MySQL 8.0 via `mysql2/promise` (`server/src/config/db.js`)
+- **Query & Transaction Pattern:** Parameterized queries (`query()`) and explicit transaction wrapper (`withTransaction()`).
+- **Migrations:** SQL migration runner (`server/src/db/migrate.js`) tracking applied files in `schema_migrations`.
 
-## Authentication Flow (Planned)
-- Staff authentication via JWT
-- Role-based authorization enforced on all protected backend routes
+## Socket.IO Architecture
+- `server/src/socket/index.js` manages `queue:all` and `department:<id>` rooms with deduplicated multi-room emits (`emitPublicQueueUpdate`).
+- `server/src/socket/sanitizer.js` enforces an explicit allowlist (`sanitizePublicToken`, `sanitizePublicQueuePayload`) so `patient_phone`, `patient_name`, `notes`, and unapproved fields are never emitted on public channels.
 
-## Socket.IO Architecture (Planned)
-- Real-time queue state broadcasts to public displays/clients
-- Strict payload sanitization: patient phone numbers and sensitive PII must never be emitted on public Socket.IO events
-
-## Data Flow Between Modules (Planned)
-`Client -> Express Route (Validation + JWT/RBAC) -> Controller -> Service (Transaction) -> MySQL -> Socket.IO Broadcast (Sanitized)`
+## Data Flow
+`Client -> Express Route (Zod Validation + JWT/RBAC) -> Controller -> Service (withTransaction) -> MySQL -> emitPublicQueueUpdate (Allowlist Sanitized)`

@@ -1,10 +1,7 @@
 # Next Steps
 
-1. **Align on Domain Requirements & Project Layout:** Confirm directory structure (e.g., `server/` + `client/`), user roles, and core queue/token workflows.
-2. **Scaffold Backend & Frontend:** Initialize Node.js/Express/Socket.IO backend and React/Vite/Tailwind CSS frontend with environment configuration and linting/test runners.
-3. **Design & Migrate MySQL Schema:** Define normalized tables for users/staff, queues/departments, tokens, and audit logs with indexes and constraints.
-4. **Implement Auth & RBAC:** Build JWT authentication and role-based middleware for staff endpoints.
-5. **Implement Transactional Queue & Token Services:** Build validated REST endpoints and MySQL transactions for token issuance and queue state transitions.
-6. **Integrate PII-Safe Socket.IO:** Broadcast live queue updates while stripping patient phone numbers and sensitive PII from public channels.
-7. **Build Frontend Views:** Implement patient/display queue views and protected staff management dashboards.
-8. **Testing & Security Verification:** Add automated tests covering transactions, RBAC, input validation, and Socket.IO PII sanitization.
+1. **Staff Authentication & RBAC Module:** Implement `auth` service/controller/routes (`POST /api/auth/login`, `GET /api/auth/me`) using `bcryptjs` + `jsonwebtoken`, department listing (`GET /api/departments`), and automated unit/integration tests.
+2. **Database Bootstrap & Seeding:** Add an idempotent seed script (`departments` + initial `admin` via env config) and run `001_initial_schema.sql` against MySQL 8.0.
+3. **Transactional Token & Queue Service:** Implement `POST /api/tokens` (locking `queue_counters` in `withTransaction`), `GET /api/queues/public`, and `PATCH /api/tokens/:id/status` with `audit_logs` writes and sanitized `emitPublicQueueUpdate` broadcasts.
+4. **Frontend Dashboards & Live Queue UI:** Connect `StaffLoginPage`, Receptionist token issuance & queue control, Doctor consultation workflow, and real-time `PublicQueuePage` updates.
+5. **Security & Concurrency Verification:** Add integration tests verifying transaction rollback, duplicate-free concurrent token numbering, RBAC boundaries (`receptionist` vs `doctor` vs `admin`), and Socket.IO PII sanitization.
