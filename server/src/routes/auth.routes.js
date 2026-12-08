@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate, authorize } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import { validate } from '../middleware/validate.js';
 import {
   createStaffSchema,
@@ -11,8 +12,13 @@ import { createAuthController } from '../controllers/auth.controller.js';
 export function createAuthRouter({ authService }) {
   const router = Router();
   const controller = createAuthController(authService);
+  const loginRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 20,
+    message: 'Too many login attempts, please try again later',
+  });
 
-  router.post('/login', validate(loginSchema), controller.login);
+  router.post('/login', loginRateLimiter, validate(loginSchema), controller.login);
   router.get('/me', authenticate, controller.me);
 
   return router;

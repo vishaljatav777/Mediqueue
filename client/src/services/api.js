@@ -103,3 +103,7 @@ export function callNextToken(departmentId, token) {
 export function updateTokenStatus(tokenId, payload, token) {
   return apiRequest(`/tokens/${tokenId}/status`, { method: 'PATCH', body: payload, token });
 }
+
+export function fetchAuditLogs({ limit = 25, offset = 0 } = {}, token) {
+  return apiRequest(`/audit-logs?limit=${limit}&offset=${offset}`, { token });
+}

@@ -13,3 +13,7 @@
 - Implemented transactional token & queue backend (`token.validator.js`, `token.service.js`, `token.controller.js`, `token.routes.js`): `queue_counters` row locking, strict status transition machine, doctor department RBAC, `audit_logs` writes, and allowlist-sanitized Socket.IO broadcasts (`queue:token_issued`, `queue:token_updated`).
 - Wired `PublicQueuePage.jsx` (live board, department filter, token tracker) and `StaffDashboardPage.jsx` (token issuance, call-next, consultation status workflow).
 - Added `token.service.test.js` and `token.routes.test.js`; verified 22/22 backend tests and `vite build`.
+- Executed `npm run seed` against MySQL and seeded initial admin user (`userId: 1`).
+- Added sliding-window rate limiting (`rateLimit.js`) on `POST /api/auth/login` and `GET /api/tokens/track`.
+- Implemented Admin Audit History API (`GET /api/audit-logs`) and Audit History viewer in `StaffDashboardPage.jsx`.
+- Added `audit.ratelimit.test.js`; verified 24/24 backend tests, `vite build`, and live MySQL + Express smoke check (`database: "connected"`, 4 seeded departments).

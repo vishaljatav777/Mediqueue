@@ -1,20 +1,19 @@
 # Current Task
 
 ## Current Development Objective
-Implement the Transactional Token & Queue Service, Socket.IO broadcasts, automated tests, and full frontend Queue & Staff Console integration.
+Seed initial admin user, add rate limiting on public/auth endpoints, implement the Admin Audit History API & UI, and verify live MySQL + Express integration.
 
 ## Files Currently Being Modified
-- `server/src/validators/token.validator.js`, `server/src/services/token.service.js`, `server/src/controllers/token.controller.js`, `server/src/routes/token.routes.js`, `server/src/app.js`
-- `server/tests/token.service.test.js`, `server/tests/token.routes.test.js`
-- `client/src/services/api.js`, `client/src/pages/PublicQueuePage.jsx`, `client/src/pages/StaffDashboardPage.jsx`
+- `server/src/middleware/rateLimit.js`, `server/src/services/audit.service.js`, `server/src/validators/audit.validator.js`, `server/src/controllers/audit.controller.js`, `server/src/routes/audit.routes.js`, `server/src/routes/auth.routes.js`, `server/src/routes/token.routes.js`, `server/src/app.js`, `server/tests/audit.ratelimit.test.js`
+- `client/src/services/api.js`, `client/src/pages/StaffDashboardPage.jsx`
 - `project-memory/*.md`
 
 ## Current Implementation State
-- Transactional token issuance (`queue_counters` `FOR UPDATE`), `call-next`, status transitions, audit logging, and PII-sanitized Socket.IO emissions implemented and verified (22/22 backend tests passing).
-- Frontend `PublicQueuePage` and `StaffDashboardPage` wired and verified via `vite build`.
+- Initial admin user (`userId: 1`) seeded in MySQL via `npm run seed`.
+- Rate limiting and `/api/audit-logs` implemented and verified (24/24 backend tests passing, `vite build` passing, live MySQL smoke check passing).
 
 ## Immediate Blockers
-- None.
+- None. (Note: port `5000` is currently held by another local process; adjust `PORT` in `server/.env` and `client/.env` if needed when starting dev servers.)
 
 ## Next Action
-Verify live end-to-end runtime against MySQL (with seeded admin/staff via `SEED_ADMIN_*`), add any live integration/audit viewer enhancements, and prepare production deployment checklist.
+Start backend and frontend dev servers (`npm run dev:server`, `npm run dev:client`) for interactive end-to-end QA or deploy to target environment.

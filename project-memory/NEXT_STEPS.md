@@ -1,5 +1,5 @@
 # Next Steps
 
-1. **Live End-to-End Runtime Verification:** Configure `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` in `server/.env`, run `npm run seed`, start `server/` + `client/`, and verify live MySQL token concurrency, Socket.IO PII sanitization, and login/queue workflows.
-2. **Admin Audit History Endpoint & View (Optional):** Add `GET /api/audit-logs` (`admin`-only, paginated) to inspect `audit_logs` in the Staff Console.
-3. **Production Hardening:** Add rate limiting on `/api/auth/login`, `/api/tokens/track`, and graceful MySQL/Socket readiness checks before deployment.
+1. **Interactive QA Walkthrough:** Start `server/` and `client/` locally (adjusting `PORT` in `.env` if port `5000` is occupied), sign in with the seeded admin account, create receptionist/doctor staff users, and test live token issuance & Socket.IO updates across browser tabs.
+2. **Production Deployment Prep:** Configure production MySQL, TLS reverse proxy (Nginx/Caddy), `NODE_ENV=production`, and strong `JWT_SECRET` / `CLIENT_ORIGIN` values.
+3. **Optional Enhancements:** Add pagination controls for `/api/audit-logs` and printable token receipts if required by clinic workflows.

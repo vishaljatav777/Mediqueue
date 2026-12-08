@@ -14,7 +14,7 @@
 - **Files:** `server/src/routes/health.routes.js`
 
 ### `POST /api/auth/login`
-- **Auth:** Public
+- **Auth:** Public (rate-limited: 20 requests / 15 min per IP)
 - **Request Body:** `{ email, password }`
 - **Response (`200 OK`):** `{ token, user }` (never includes `password_hash`)
 - **Files:** `server/src/routes/auth.routes.js`, `server/src/controllers/auth.controller.js`, `server/src/services/auth.service.js`, `server/src/validators/auth.validator.js`
@@ -63,9 +63,15 @@
 - **Files:** `server/src/routes/token.routes.js`, `server/src/controllers/token.controller.js`, `server/src/services/token.service.js`, `server/src/validators/token.validator.js`
 
 ### `GET /api/tokens/track`
-- **Auth:** Public
+- **Auth:** Public (rate-limited: 60 requests / min per IP)
 - **Query:** `tokenNumber` (e.g., `GEN-001`)
 - **Response (`200 OK`):** `{ token, aheadCount }` (allowlist-sanitized; zero PII)
+
+### `GET /api/audit-logs`
+- **Auth:** `authenticate` + `authorize('admin')`
+- **Query:** `action?`, `entityType?`, `limit?` (`1..100`, default `50`), `offset?`
+- **Response (`200 OK`):** `{ logs: [...] }` (metadata PII-redacted)
+- **Files:** `server/src/routes/audit.routes.js`, `server/src/controllers/audit.controller.js`, `server/src/services/audit.service.js`, `server/src/validators/audit.validator.js`
 
 ### `GET /api/tokens`
 - **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')`

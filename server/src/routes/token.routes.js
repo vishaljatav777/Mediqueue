@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate, authorize } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import { validate } from '../middleware/validate.js';
 import {
   callNextTokenSchema,
@@ -23,9 +24,14 @@ export function createQueuePublicRouter({ tokenService }) {
 export function createTokenRouter({ tokenService }) {
   const router = Router();
   const controller = createTokenController(tokenService);
+  const trackRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Too many token lookup requests, please slow down',
+  });
 
   // Public PII-safe tracker
-  router.get('/track', validate(trackTokenQuerySchema), controller.trackPublicToken);
+  router.get('/track', trackRateLimiter, validate(trackTokenQuerySchema), controller.trackPublicToken);
 
   // Protected staff operations
   router.get(

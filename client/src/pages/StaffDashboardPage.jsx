@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { Building2, ClipboardList, PhoneCall, Shield, Users } from 'lucide-react';
+import { Building2, ClipboardList, History, PhoneCall, Shield, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import {
   callNextToken,
   createDepartment,
   createStaffUser,
   fetchAllDepartments,
+  fetchAuditLogs,
   fetchCurrentStaff,
   fetchDepartments,
   fetchStaffTokens,
@@ -23,6 +24,7 @@ export function StaffDashboardPage() {
   const [profile, setProfile] = useState(user);
   const [departments, setDepartments] = useState([]);
   const [staffList, setStaffList] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
   const [queueTokens, setQueueTokens] = useState([]);
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [error, setError] = useState('');
@@ -76,13 +78,15 @@ export function StaffDashboardPage() {
         setSelectedDeptId(defaultDept);
 
         if (meRes.user.role === 'admin') {
-          const [deptRes, staffRes] = await Promise.all([
+          const [deptRes, staffRes, auditRes] = await Promise.all([
             fetchAllDepartments(token),
             fetchStaffUsers(token),
+            fetchAuditLogs({ limit: 25 }, token),
           ]);
           if (!active) return;
           setDepartments(deptRes.departments);
           setStaffList(staffRes.staff);
+          setAuditLogs(auditRes.logs || []);
           if (deptRes.departments[0]) {
             setTokenForm((f) => ({ ...f, departmentId: f.departmentId || String(deptRes.departments[0].id) }));
           }
@@ -597,6 +601,73 @@ export function StaffDashboardPage() {
                     </td>
                   </tr>
                 ))}
+            </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {profile?.role === 'admin' ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-slate-900">
+              <History className="h-5 w-5 text-teal-700" />
+              <h2 className="text-lg font-semibold">Recent Audit History</h2>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await fetchAuditLogs({ limit: 25 }, token);
+                  setAuditLogs(res.logs || []);
+                } catch (err) {
+                  setError(err.message || 'Failed to refresh audit logs');
+                }
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Refresh
+            </button>
+          </div>
+
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 uppercase text-slate-500">
+                <tr>
+                  <th className="py-2 pr-4">Time</th>
+                  <th className="py-2 pr-4">Actor</th>
+                  <th className="py-2 pr-4">Action</th>
+                  <th className="py-2 pr-4">Entity</th>
+                  <th className="py-2">Metadata</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-center text-slate-500">
+                      No audit events recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  auditLogs.map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="py-2 pr-4 text-slate-600">
+                        {new Date(entry.createdAt).toLocaleString()}
+                      </td>
+                      <td className="py-2 pr-4 text-slate-900">
+                        {entry.actorName || 'System'} ({entry.actorRole || 'system'})
+                      </td>
+                      <td className="py-2 pr-4 font-semibold text-teal-800">{entry.action}</td>
+                      <td className="py-2 pr-4 text-slate-700">
+                        {entry.entityType}
+                        {entry.entityId ? ` #${entry.entityId}` : ''}
+                      </td>
+                      <td className="py-2 font-mono text-[11px] text-slate-600">
+                        {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
