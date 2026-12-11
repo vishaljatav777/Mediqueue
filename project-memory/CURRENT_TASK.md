@@ -1,19 +1,19 @@
 # Current Task
 
 ## Current Development Objective
-Seed initial admin user, add rate limiting on public/auth endpoints, implement the Admin Audit History API & UI, and verify live MySQL + Express integration.
+Execute end-to-end live verification across MySQL, Express, Socket.IO, and the running dev servers (`http://localhost:5000` and `http://localhost:5173`).
 
 ## Files Currently Being Modified
-- `server/src/middleware/rateLimit.js`, `server/src/services/audit.service.js`, `server/src/validators/audit.validator.js`, `server/src/controllers/audit.controller.js`, `server/src/routes/audit.routes.js`, `server/src/routes/auth.routes.js`, `server/src/routes/token.routes.js`, `server/src/app.js`, `server/tests/audit.ratelimit.test.js`
-- `client/src/services/api.js`, `client/src/pages/StaffDashboardPage.jsx`
-- `project-memory/*.md`
+- `project-memory/*.md` (session verification updates)
 
 ## Current Implementation State
-- Initial admin user (`userId: 1`) seeded in MySQL via `npm run seed`.
-- Rate limiting and `/api/audit-logs` implemented and verified (24/24 backend tests passing, `vite build` passing, live MySQL smoke check passing).
+- 24/24 backend unit/route tests passing.
+- Live E2E check against MySQL + Express + Socket.IO passed (concurrent token numbering, priority ordering, state transitions, PII-stripped Socket.IO broadcasts, and audit logs verified).
+- Running dev servers verified at `http://localhost:5000` (`database: "connected"`, 4 seeded departments) and `http://localhost:5173` (`200 OK`).
+- Automated Chrome DevTools UI check blocked because Chrome remote debugging (`DevToolsActivePort`) is disabled locally.
 
 ## Immediate Blockers
-- None. (Note: port `5000` is currently held by another local process; adjust `PORT` in `server/.env` and `client/.env` if needed when starting dev servers.)
+- Automated Chrome UI verification requires enabling remote debugging in Chrome (`chrome://inspect/#remote-debugging`) or manual testing in the browser at `http://localhost:5173`.
 
 ## Next Action
-Start backend and frontend dev servers (`npm run dev:server`, `npm run dev:client`) for interactive end-to-end QA or deploy to target environment.
+Open `http://localhost:5173` in your browser to sign in with the seeded admin account, create receptionist/doctor users, and complete interactive UI QA (or enable Chrome remote debugging so the browser agent can verify UI interactions).

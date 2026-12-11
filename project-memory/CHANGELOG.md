@@ -17,3 +17,7 @@
 - Added sliding-window rate limiting (`rateLimit.js`) on `POST /api/auth/login` and `GET /api/tokens/track`.
 - Implemented Admin Audit History API (`GET /api/audit-logs`) and Audit History viewer in `StaffDashboardPage.jsx`.
 - Added `audit.ratelimit.test.js`; verified 24/24 backend tests, `vite build`, and live MySQL + Express smoke check (`database: "connected"`, 4 seeded departments).
+
+## 2026-12-11
+- Verified 24/24 backend tests and executed a live MySQL + Express + Socket.IO E2E check (concurrent `queue_counters` token numbering, emergency priority ordering, state transitions, PII-free Socket.IO broadcasts, and `audit_logs` verification).
+- Confirmed running MediQueue backend (`http://localhost:5000`, `database: "connected"`, `CARD,GEN,ORTH,PED`) and Vite frontend (`http://localhost:5173`, `200 OK`).
