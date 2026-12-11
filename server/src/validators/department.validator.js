@@ -1,7 +1,20 @@
 import { z } from 'zod';
 
+export const listPublicDepartmentsSchema = {
+  query: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
+    branchCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9]{2,16}$/)
+      .optional(),
+  }),
+};
+
 export const createDepartmentSchema = {
   body: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
     code: z
       .string()
       .trim()

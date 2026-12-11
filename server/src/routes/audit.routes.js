@@ -4,11 +4,14 @@ import { validate } from '../middleware/validate.js';
 import { listAuditLogsSchema } from '../validators/audit.validator.js';
 import { createAuditController } from '../controllers/audit.controller.js';
 
-export function createAuditRouter({ auditService }) {
+export function createAuditRouter({
+  auditService,
+  authenticateMiddleware = authenticate,
+}) {
   const router = Router();
   const controller = createAuditController(auditService);
 
-  router.get('/', authenticate, authorize('admin'), validate(listAuditLogsSchema), controller.listLogs);
+  router.get('/', authenticateMiddleware, authorize('admin'), validate(listAuditLogsSchema), controller.listLogs);
 
   return router;
 }

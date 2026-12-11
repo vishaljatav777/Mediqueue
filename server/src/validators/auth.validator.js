@@ -25,3 +25,25 @@ export const updateStaffStatusSchema = {
     isActive: z.boolean(),
   }),
 };
+
+export const changePasswordSchema = {
+  body: z.object({
+    currentPassword: z.string().min(1).max(128),
+    newPassword: z.string().min(8).max(128),
+  }),
+};
+
+export const resetStaffPasswordSchema = {
+  params: z.object({
+    id: z.coerce.number().int().positive(),
+  }),
+  body: z.object({
+    newPassword: z.string().min(8).max(128),
+  }),
+};
+
+export const revokeStaffTokensSchema = {
+  params: z.object({
+    id: z.coerce.number().int().positive(),
+  }),
+};

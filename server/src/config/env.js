@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { isValidIanaTimeZone } from '../utils/timezone.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -12,6 +13,17 @@ const envSchema = z.object({
   DB_NAME: z.string().min(1).default('mediqueue'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   JWT_EXPIRES_IN: z.string().min(1).default('8h'),
+  DEFAULT_BRANCH_CODE: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9]{2,16}$/, 'DEFAULT_BRANCH_CODE must be 2-16 alphanumeric characters')
+    .default('MAIN'),
+  HOSPITAL_TIMEZONE: z
+    .string()
+    .trim()
+    .default('UTC')
+    .refine(isValidIanaTimeZone, 'HOSPITAL_TIMEZONE must be a valid IANA timezone (e.g. Asia/Kolkata, UTC)'),
 });
 
 export function loadEnv(rawEnv = process.env) {
@@ -33,5 +45,16 @@ export function getJwtConfig(rawEnv = process.env) {
   return {
     secret,
     expiresIn: rawEnv.JWT_EXPIRES_IN || '8h',
+  };
+}
+
+export function getBranchDefaults(rawEnv = process.env) {
+  const timezone = (rawEnv.HOSPITAL_TIMEZONE || 'UTC').trim();
+  if (!isValidIanaTimeZone(timezone)) {
+    throw new Error(`Invalid HOSPITAL_TIMEZONE: ${timezone}`);
+  }
+  return {
+    defaultBranchCode: (rawEnv.DEFAULT_BRANCH_CODE || 'MAIN').trim().toUpperCase(),
+    defaultTimeZone: timezone,
   };
 }

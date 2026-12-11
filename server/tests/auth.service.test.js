@@ -147,3 +147,117 @@ test('createStaffUser hashes password inside transaction and logs audit event', 
   assert.notEqual(insertCall.params[2], 'Password123!');
   assert.equal(auditEvents[0].action, 'STAFF_USER_CREATED');
 });
+
+
+test('loginStaff embeds token_version (tv) in JWT and rejects inactive branches', async () => {
+  const jwt = (await import('jsonwebtoken')).default;
+  const passwordHash = await bcrypt.hash('StrongPass123!', 4);
+
+  let branchIsActive = 1;
+  const service = createAuthService({
+    query: async () => [
+      {
+        id: 3,
+        branch_id: 2,
+        full_name: 'Desk Staff',
+        email: 'desk2@mediqueue.local',
+        password_hash: passwordHash,
+        role: 'receptionist',
+        department_id: null,
+        is_active: 1,
+        token_version: 4,
+        branch_is_active: branchIsActive,
+      },
+    ],
+    recordAuditLog: async () => 1,
+    jwtConfigProvider: () => ({ secret: TEST_JWT_SECRET, expiresIn: '1h' }),
+  });
+
+  const result = await service.loginStaff({
+    email: 'desk2@mediqueue.local',
+    password: 'StrongPass123!',
+  });
+  const decoded = jwt.verify(result.token, TEST_JWT_SECRET);
+  assert.equal(decoded.tv, 4);
+  assert.equal(decoded.branchId, 2);
+
+  branchIsActive = 0;
+  await assert.rejects(
+    () => service.loginStaff({ email: 'desk2@mediqueue.local', password: 'StrongPass123!' }),
+    ForbiddenError
+  );
+});
+
+test('logoutCurrentSession, logoutAllSessions, changeOwnPassword, resetStaffPassword, and revokeStaffTokens increment token_version transactionally', async () => {
+  const oldHash = await bcrypt.hash('OldPass123!', 4);
+  const executed = [];
+  const audits = [];
+
+  const service = createAuthService({
+    query: async () => [
+      {
+        id: 7,
+        branch_id: 1,
+        full_name: 'Staff',
+        email: 'staff@mediqueue.local',
+        role: 'receptionist',
+        department_id: null,
+        is_active: 1,
+      },
+    ],
+    withTransaction: async (fn) =>
+      fn({
+        execute: async (sql, params) => {
+          executed.push({ sql, params });
+          if (sql.includes('SELECT id, branch_id')) {
+            return [[{ id: 7, branch_id: 1, password_hash: oldHash, is_active: 1 }]];
+          }
+          return [{}];
+        },
+      }),
+    recordAuditLog: async (entry) => {
+      audits.push(entry);
+      return 1;
+    },
+  });
+
+  await service.logoutCurrentSession({ actor: { id: 7, branchId: 1, role: 'receptionist' } });
+  await service.logoutAllSessions({ actor: { id: 7, branchId: 1, role: 'receptionist' } });
+  await service.changeOwnPassword({
+    currentPassword: 'OldPass123!',
+    newPassword: 'NewStrongPass123!',
+    actor: { id: 7, branchId: 1, role: 'receptionist' },
+  });
+  await service.resetStaffPassword({
+    targetUserId: 7,
+    newPassword: 'AdminResetPass123!',
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+  await service.revokeStaffTokens({
+    targetUserId: 7,
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+
+  const tvUpdates = executed.filter((e) => e.sql.includes('token_version = token_version + 1'));
+  assert.equal(tvUpdates.length, 5);
+  assert.deepEqual(
+    audits.map((a) => a.action),
+    [
+      'STAFF_LOGOUT',
+      'STAFF_LOGOUT_ALL',
+      'STAFF_PASSWORD_CHANGED',
+      'STAFF_PASSWORD_RESET',
+      'STAFF_TOKENS_REVOKED',
+    ]
+  );
+
+  await assert.rejects(
+    () =>
+      service.changeOwnPassword({
+        currentPassword: 'WrongPassword',
+        newPassword: 'NewStrongPass123!',
+        actor: { id: 7, branchId: 1, role: 'receptionist' },
+      }),
+    UnauthorizedError
+  );
+});

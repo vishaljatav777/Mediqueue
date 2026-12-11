@@ -1,17 +1,24 @@
 export function createDepartmentController(service) {
   return {
-    async listPublic(_req, res, next) {
+    async listPublic(req, res, next) {
       try {
-        const departments = await service.listDepartments({ includeInactive: false });
+        const departments = await service.listDepartments({
+          branchId: req.query.branchId,
+          branchCode: req.query.branchCode,
+          includeInactive: false,
+        });
         res.json({ departments });
       } catch (error) {
         next(error);
       }
     },
 
-    async listAll(_req, res, next) {
+    async listAll(req, res, next) {
       try {
-        const departments = await service.listDepartments({ includeInactive: true });
+        const departments = await service.listDepartments({
+          branchId: req.user.branchId ?? 1,
+          includeInactive: true,
+        });
         res.json({ departments });
       } catch (error) {
         next(error);
@@ -21,6 +28,7 @@ export function createDepartmentController(service) {
     async create(req, res, next) {
       try {
         const department = await service.createDepartment({
+          branchId: req.body.branchId,
           code: req.body.code,
           name: req.body.name,
           actor: req.user,

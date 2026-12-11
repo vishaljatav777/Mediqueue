@@ -187,6 +187,9 @@ test('listPublicQueues and trackPublicToken strip patient PII', async () => {
 
   const service = createTokenService({
     query: async (sql) => {
+      if (sql.includes('FROM branches')) {
+        return [{ id: 1, code: 'MAIN', name: 'Main Hospital', timezone: 'UTC', is_active: 1 }];
+      }
       if (sql.includes('COUNT(*)')) {
         return [{ ahead_count: 2 }];
       }

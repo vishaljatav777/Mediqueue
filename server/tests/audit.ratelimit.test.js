@@ -11,7 +11,7 @@ const TEST_SECRET = 'mediqueue-test-secret-minimum-32-characters-long';
 function signToken(role, id = 1) {
   process.env.JWT_SECRET = TEST_SECRET;
   return jwt.sign(
-    { sub: id, role, departmentId: null, email: `${role}@mediqueue.local`, fullName: role },
+    { sub: id, tv: 1, branchId: 1, role, departmentId: null, email: `${role}@mediqueue.local`, fullName: role },
     TEST_SECRET,
     { expiresIn: '1h' }
   );
@@ -58,7 +58,13 @@ test('auditService redacts PII metadata and GET /api/audit-logs enforces admin R
     ],
   });
 
-  const app = createApp({ auditService: service });
+  const app = createApp({
+    auditService: service,
+    findStaffAuthState: async (id) =>
+      id === 1
+        ? { id: 1, branchId: 1, role: 'admin', departmentId: null, email: 'a@m.local', fullName: 'Admin', isActive: true, tokenVersion: 1, branchIsActive: true }
+        : { id: 2, branchId: 1, role: 'receptionist', departmentId: null, email: 'r@m.local', fullName: 'Recep', isActive: true, tokenVersion: 1, branchIsActive: true },
+  });
 
   const recepRes = await request(app)
     .get('/api/audit-logs')

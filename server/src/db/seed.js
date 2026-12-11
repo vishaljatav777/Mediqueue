@@ -17,9 +17,18 @@ async function runSeed() {
 
   try {
     await withTransaction(async (connection) => {
+      await connection.execute(
+        `INSERT INTO branches (id, code, name, timezone, is_active)
+         VALUES (1, ?, 'Main Hospital', ?, 1)
+         ON DUPLICATE KEY UPDATE
+           code = VALUES(code),
+           timezone = VALUES(timezone)`,
+        [env.DEFAULT_BRANCH_CODE, env.HOSPITAL_TIMEZONE]
+      );
+
       for (const dept of DEFAULT_DEPARTMENTS) {
         await connection.execute(
-          'INSERT IGNORE INTO departments (code, name) VALUES (?, ?)',
+          'INSERT IGNORE INTO departments (branch_id, code, name) VALUES (1, ?, ?)',
           [dept.code, dept.name]
         );
       }
@@ -37,13 +46,14 @@ async function runSeed() {
         if (existing.length === 0) {
           const passwordHash = await bcrypt.hash(adminPassword, 10);
           const [insertResult] = await connection.execute(
-            `INSERT INTO staff_users (full_name, email, password_hash, role, department_id)
-             VALUES (?, ?, ?, 'admin', NULL)`,
+            `INSERT INTO staff_users (branch_id, full_name, email, password_hash, role, department_id)
+             VALUES (1, ?, ?, ?, 'admin', NULL)`,
             [adminName, adminEmail, passwordHash]
           );
 
           await recordAuditLog(
             {
+              branchId: 1,
               actorUserId: insertResult.insertId,
               actorRole: 'admin',
               action: 'SEED_ADMIN_CREATED',

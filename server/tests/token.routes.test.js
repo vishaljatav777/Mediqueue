@@ -6,10 +6,16 @@ import { createApp } from '../src/app.js';
 
 const TEST_SECRET = 'mediqueue-test-secret-minimum-32-characters-long';
 
+const AUTH_USERS = {
+  1: { id: 1, branchId: 1, role: 'admin', departmentId: null, email: 'admin@mediqueue.local', fullName: 'Admin', isActive: true, tokenVersion: 1, branchIsActive: true },
+  2: { id: 2, branchId: 1, role: 'receptionist', departmentId: null, email: 'recep@mediqueue.local', fullName: 'Recep', isActive: true, tokenVersion: 1, branchIsActive: true },
+  4: { id: 4, branchId: 1, role: 'doctor', departmentId: 1, email: 'doc@mediqueue.local', fullName: 'Doctor', isActive: true, tokenVersion: 1, branchIsActive: true },
+};
+
 function signToken(role, id = 1, departmentId = 1) {
   process.env.JWT_SECRET = TEST_SECRET;
   return jwt.sign(
-    { sub: id, role, departmentId, email: `${role}@mediqueue.local`, fullName: role },
+    { sub: id, tv: 1, branchId: 1, role, departmentId, email: `${role}@mediqueue.local`, fullName: role },
     TEST_SECRET,
     { expiresIn: '1h' }
   );
@@ -17,6 +23,7 @@ function signToken(role, id = 1, departmentId = 1) {
 
 test('public queue and token tracking routes validate input and return sanitized payloads', async () => {
   const app = createApp({
+    findStaffAuthState: async (id) => AUTH_USERS[id] ?? null,
     tokenService: {
       listPublicQueues: async () => ({
         queueDate: '2026-12-08',
@@ -45,6 +52,7 @@ test('public queue and token tracking routes validate input and return sanitized
 test('POST /api/tokens allows receptionist/admin and rejects doctor/unauthenticated', async () => {
   let issued = false;
   const app = createApp({
+    findStaffAuthState: async (id) => AUTH_USERS[id] ?? null,
     tokenService: {
       issueToken: async (input) => {
         issued = true;
@@ -80,6 +88,7 @@ test('POST /api/tokens allows receptionist/admin and rejects doctor/unauthentica
 
 test('POST /api/tokens/call-next and PATCH /api/tokens/:id/status enforce staff auth', async () => {
   const app = createApp({
+    findStaffAuthState: async (id) => AUTH_USERS[id] ?? null,
     tokenService: {
       callNextToken: async ({ departmentId }) => ({ id: 3, departmentId, status: 'called' }),
       updateTokenStatus: async ({ tokenId, status }) => ({ id: tokenId, status }),

@@ -12,6 +12,7 @@ const TOKEN_STATUSES = [
 
 export const issueTokenSchema = {
   body: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
     departmentId: z.coerce.number().int().positive(),
     patientName: z.string().trim().min(2).max(120),
     patientPhone: z
@@ -25,6 +26,7 @@ export const issueTokenSchema = {
 
 export const listStaffTokensSchema = {
   query: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
     departmentId: z.coerce.number().int().positive().optional(),
     status: z.enum(TOKEN_STATUSES).optional(),
     date: z
@@ -36,12 +38,26 @@ export const listStaffTokensSchema = {
 
 export const publicQueuesQuerySchema = {
   query: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
+    branchCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9]{2,16}$/)
+      .optional(),
     departmentId: z.coerce.number().int().positive().optional(),
   }),
 };
 
 export const trackTokenQuerySchema = {
   query: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
+    branchCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9]{2,16}$/)
+      .optional(),
     tokenNumber: z
       .string()
       .trim()
@@ -52,6 +68,7 @@ export const trackTokenQuerySchema = {
 
 export const callNextTokenSchema = {
   body: z.object({
+    branchId: z.coerce.number().int().positive().optional(),
     departmentId: z.coerce.number().int().positive(),
   }),
 };

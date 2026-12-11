@@ -1,7 +1,10 @@
 import { query as defaultQuery, withTransaction as defaultWithTransaction } from '../config/db.js';
+import { getBranchDefaults } from '../config/env.js';
 import { recordAuditLog as defaultRecordAuditLog } from './audit.service.js';
+import { assertStaffBranchAccess, createBranchService } from './branch.service.js';
 import { emitPublicQueueUpdate as defaultEmitPublicQueueUpdate } from '../socket/index.js';
 import { sanitizePublicToken } from '../socket/sanitizer.js';
+import { formatQueueDate } from '../utils/timezone.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -24,10 +27,6 @@ const DOCTOR_ALLOWED_TARGET_STATUSES = new Set([
   'skipped',
 ]);
 
-export function formatUtcDate(date = new Date()) {
-  return date.toISOString().slice(0, 10);
-}
-
 export function formatTokenNumber(departmentCode, sequenceNumber) {
   return `${departmentCode}-${String(sequenceNumber).padStart(3, '0')}`;
 }
@@ -39,6 +38,7 @@ export function mapStaffToken(row) {
 
   return {
     id: row.id,
+    branchId: row.branch_id ?? 1,
     departmentId: row.department_id,
     departmentCode: row.department_code ?? null,
     departmentName: row.department_name ?? null,
@@ -77,9 +77,11 @@ export function createTokenService({
   recordAuditLog = defaultRecordAuditLog,
   emitPublicQueueUpdate = defaultEmitPublicQueueUpdate,
   nowProvider = () => new Date(),
+  branchService = createBranchService({ query }),
+  defaultTimeZoneProvider = () => getBranchDefaults().defaultTimeZone,
 } = {}) {
   const BASE_SELECT = `
-    SELECT t.id, t.department_id, t.queue_date, t.sequence_number, t.token_number,
+    SELECT t.id, t.branch_id, t.department_id, t.queue_date, t.sequence_number, t.token_number,
            t.patient_name, t.patient_phone, t.priority, t.status,
            t.assigned_doctor_id, t.called_at, t.started_at, t.completed_at,
            t.notes, t.created_by, t.created_at, t.updated_at,
@@ -110,15 +112,21 @@ export function createTokenService({
       throw new ForbiddenError(`Doctors cannot transition tokens to "${nextStatus}"`);
     }
 
+    const tokenBranchId = tokenRow.branch_id ?? 1;
     let nextDoctorId = tokenRow.assigned_doctor_id;
     if (assignedDoctorId !== undefined) {
       if (assignedDoctorId !== null) {
         const [docRows] = await connection.execute(
-          `SELECT id, role, is_active FROM staff_users WHERE id = ? LIMIT 1`,
+          `SELECT id, branch_id, role, is_active FROM staff_users WHERE id = ? LIMIT 1`,
           [assignedDoctorId]
         );
-        if (docRows.length === 0 || docRows[0].role !== 'doctor' || !docRows[0].is_active) {
-          throw new NotFoundError('Assigned active doctor not found');
+        if (
+          docRows.length === 0 ||
+          docRows[0].role !== 'doctor' ||
+          !docRows[0].is_active ||
+          Number(docRows[0].branch_id ?? 1) !== Number(tokenBranchId)
+        ) {
+          throw new NotFoundError('Assigned active doctor not found in this branch');
         }
       }
       nextDoctorId = assignedDoctorId;
@@ -152,6 +160,7 @@ export function createTokenService({
 
     await recordAuditLog(
       {
+        branchId: tokenBranchId,
         actorUserId: actor.id,
         actorRole: actor.role,
         action: 'TOKEN_STATUS_UPDATED',
@@ -176,26 +185,48 @@ export function createTokenService({
       patientPhone,
       priority = 'normal',
       notes = null,
+      branchId: requestedBranchId,
       actor,
       ipAddress = null,
     }) {
-      const queueDate = formatUtcDate(nowProvider());
+      const actorBranchId = actor?.branchId ?? 1;
+      assertStaffBranchAccess(actorBranchId, requestedBranchId);
+
+      // Single consistent timestamp captured once per token issuance transaction
+      const issuedAt = nowProvider();
 
       const createdId = await withTransaction(async (connection) => {
         const [deptRows] = await connection.execute(
-          'SELECT id, code, name, is_active FROM departments WHERE id = ? LIMIT 1',
+          `SELECT d.id, d.branch_id, d.code, d.name, d.is_active,
+                  b.timezone AS branch_timezone, b.is_active AS branch_is_active
+             FROM departments d
+             LEFT JOIN branches b ON b.id = d.branch_id
+            WHERE d.id = ?
+            LIMIT 1
+            FOR UPDATE OF d`,
           [departmentId]
         );
         if (deptRows.length === 0) {
           throw new NotFoundError('Department not found');
         }
-        if (!deptRows[0].is_active) {
+
+        const dept = deptRows[0];
+        const deptBranchId = dept.branch_id ?? 1;
+        assertStaffBranchAccess(actorBranchId, deptBranchId);
+
+        if (dept.branch_is_active === 0) {
+          throw new ConflictError('Cannot issue tokens for an inactive branch');
+        }
+        if (!dept.is_active) {
           throw new ConflictError('Cannot issue tokens for an inactive department');
         }
 
+        const timeZone = dept.branch_timezone || defaultTimeZoneProvider();
+        const queueDate = formatQueueDate(issuedAt, timeZone);
+
         await connection.execute(
-          'INSERT IGNORE INTO queue_counters (department_id, queue_date, last_seq) VALUES (?, ?, 0)',
-          [departmentId, queueDate]
+          'INSERT IGNORE INTO queue_counters (branch_id, department_id, queue_date, last_seq) VALUES (?, ?, ?, 0)',
+          [deptBranchId, departmentId, queueDate]
         );
 
         const [counterRows] = await connection.execute(
@@ -209,14 +240,15 @@ export function createTokenService({
           [nextSeq, departmentId, queueDate]
         );
 
-        const tokenNumber = formatTokenNumber(deptRows[0].code, nextSeq);
+        const tokenNumber = formatTokenNumber(dept.code, nextSeq);
 
         const [insertResult] = await connection.execute(
           `INSERT INTO tokens (
-             department_id, queue_date, sequence_number, token_number,
+             branch_id, department_id, queue_date, sequence_number, token_number,
              patient_name, patient_phone, priority, status, notes, created_by
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
           [
+            deptBranchId,
             departmentId,
             queueDate,
             nextSeq,
@@ -231,12 +263,14 @@ export function createTokenService({
 
         await recordAuditLog(
           {
+            branchId: deptBranchId,
             actorUserId: actor.id,
             actorRole: actor.role,
             action: 'TOKEN_ISSUED',
             entityType: 'token',
             entityId: insertResult.insertId,
             metadata: {
+              branchId: deptBranchId,
               departmentId,
               queueDate,
               tokenNumber,
@@ -252,6 +286,7 @@ export function createTokenService({
 
       const createdRow = await findTokenRowById(createdId);
       emitPublicQueueUpdate('queue:token_issued', {
+        branchId: createdRow.branch_id ?? actorBranchId,
         departmentId,
         token: createdRow,
       });
@@ -259,22 +294,46 @@ export function createTokenService({
       return mapStaffToken(createdRow);
     },
 
-    async callNextToken({ departmentId, actor, ipAddress = null }) {
+    async callNextToken({ departmentId, branchId: requestedBranchId, actor, ipAddress = null }) {
+      const actorBranchId = actor?.branchId ?? 1;
+      assertStaffBranchAccess(actorBranchId, requestedBranchId);
       assertDoctorDepartmentScope(actor, departmentId);
-      const queueDate = formatUtcDate(nowProvider());
+
+      const now = nowProvider();
 
       const calledTokenId = await withTransaction(async (connection) => {
+        const [deptRows] = await connection.execute(
+          `SELECT d.id, d.branch_id, d.is_active, b.timezone AS branch_timezone, b.is_active AS branch_is_active
+             FROM departments d
+             LEFT JOIN branches b ON b.id = d.branch_id
+            WHERE d.id = ?
+            LIMIT 1`,
+          [departmentId]
+        );
+        if (deptRows.length === 0) {
+          throw new NotFoundError('Department not found');
+        }
+        const deptBranchId = deptRows[0].branch_id ?? 1;
+        assertStaffBranchAccess(actorBranchId, deptBranchId);
+        if (deptRows[0].branch_is_active === 0) {
+          throw new ConflictError('Hospital branch is inactive');
+        }
+
+        const timeZone = deptRows[0].branch_timezone || defaultTimeZoneProvider();
+        const queueDate = formatQueueDate(now, timeZone);
+
         const [rows] = await connection.execute(
-          `SELECT id, department_id, queue_date, sequence_number, token_number,
+          `SELECT id, branch_id, department_id, queue_date, sequence_number, token_number,
                   priority, status, assigned_doctor_id, notes
              FROM tokens
-            WHERE department_id = ?
+            WHERE branch_id = ?
+              AND department_id = ?
               AND queue_date = ?
               AND status = 'waiting'
             ORDER BY FIELD(priority, 'emergency', 'priority', 'normal'), sequence_number ASC
             LIMIT 1
             FOR UPDATE`,
-          [departmentId, queueDate]
+          [deptBranchId, departmentId, queueDate]
         );
 
         if (rows.length === 0) {
@@ -295,6 +354,7 @@ export function createTokenService({
 
       const updatedRow = await findTokenRowById(calledTokenId);
       emitPublicQueueUpdate('queue:token_updated', {
+        branchId: updatedRow.branch_id ?? actorBranchId,
         departmentId: updatedRow.department_id,
         token: updatedRow,
       });
@@ -310,9 +370,11 @@ export function createTokenService({
       actor,
       ipAddress = null,
     }) {
+      const actorBranchId = actor?.branchId ?? 1;
+
       await withTransaction(async (connection) => {
         const [rows] = await connection.execute(
-          `SELECT id, department_id, queue_date, sequence_number, token_number,
+          `SELECT id, branch_id, department_id, queue_date, sequence_number, token_number,
                   priority, status, assigned_doctor_id, notes
              FROM tokens
             WHERE id = ?
@@ -325,6 +387,7 @@ export function createTokenService({
           throw new NotFoundError('Token not found');
         }
 
+        assertStaffBranchAccess(actorBranchId, rows[0].branch_id ?? 1);
         assertDoctorDepartmentScope(actor, rows[0].department_id);
 
         await applyStatusUpdateInTx(connection, {
@@ -339,6 +402,7 @@ export function createTokenService({
 
       const updatedRow = await findTokenRowById(tokenId);
       emitPublicQueueUpdate('queue:token_updated', {
+        branchId: updatedRow.branch_id ?? actorBranchId,
         departmentId: updatedRow.department_id,
         token: updatedRow,
       });
@@ -346,8 +410,16 @@ export function createTokenService({
       return mapStaffToken(updatedRow);
     },
 
-    async listStaffTokens({ departmentId, status, date, actor }) {
-      const targetDate = date || formatUtcDate(nowProvider());
+    async listStaffTokens({ branchId: requestedBranchId, departmentId, status, date, actor }) {
+      const actorBranchId = actor?.branchId ?? 1;
+      assertStaffBranchAccess(actorBranchId, requestedBranchId);
+
+      let targetDate = date;
+      if (!targetDate) {
+        const branch = await branchService.getActiveBranchById(actorBranchId);
+        targetDate = formatQueueDate(nowProvider(), branch.timezone);
+      }
+
       let scopedDeptId = departmentId ?? null;
 
       if (actor?.role === 'doctor' && actor.departmentId) {
@@ -357,8 +429,8 @@ export function createTokenService({
         scopedDeptId = actor.departmentId;
       }
 
-      const conditions = ['t.queue_date = ?'];
-      const params = [targetDate];
+      const conditions = ['t.branch_id = ?', 't.queue_date = ?'];
+      const params = [actorBranchId, targetDate];
 
       if (scopedDeptId) {
         conditions.push('t.department_id = ?');
@@ -381,14 +453,16 @@ export function createTokenService({
       return rows.map(mapStaffToken);
     },
 
-    async listPublicQueues({ departmentId } = {}) {
-      const queueDate = formatUtcDate(nowProvider());
+    async listPublicQueues({ branchId, branchCode, departmentId } = {}) {
+      const branch = await branchService.resolvePublicBranchContext({ branchId, branchCode });
+      const queueDate = formatQueueDate(nowProvider(), branch.timezone);
       const conditions = [
+        't.branch_id = ?',
         't.queue_date = ?',
         "t.status IN ('waiting', 'called', 'in_consultation')",
         'd.is_active = 1',
       ];
-      const params = [queueDate];
+      const params = [branch.id, queueDate];
 
       if (departmentId) {
         conditions.push('t.department_id = ?');
@@ -405,18 +479,21 @@ export function createTokenService({
       );
 
       return {
+        branchId: branch.id,
+        branchCode: branch.code,
         queueDate,
         tokens: rows.map(sanitizePublicToken),
       };
     },
 
-    async trackPublicToken({ tokenNumber }) {
-      const queueDate = formatUtcDate(nowProvider());
+    async trackPublicToken({ branchId, branchCode, tokenNumber }) {
+      const branch = await branchService.resolvePublicBranchContext({ branchId, branchCode });
+      const queueDate = formatQueueDate(nowProvider(), branch.timezone);
       const rows = await query(
         `${BASE_SELECT}
-          WHERE t.queue_date = ? AND t.token_number = ?
+          WHERE t.branch_id = ? AND t.queue_date = ? AND t.token_number = ?
           LIMIT 1`,
-        [queueDate, tokenNumber]
+        [branch.id, queueDate, tokenNumber]
       );
 
       if (rows.length === 0) {
@@ -430,7 +507,8 @@ export function createTokenService({
         const countRows = await query(
           `SELECT COUNT(*) AS ahead_count
              FROM tokens
-            WHERE department_id = ?
+            WHERE branch_id = ?
+              AND department_id = ?
               AND queue_date = ?
               AND status = 'waiting'
               AND (
@@ -438,6 +516,7 @@ export function createTokenService({
                 OR (priority = ? AND sequence_number < ?)
               )`,
           [
+            branch.id,
             tokenRow.department_id,
             queueDate,
             tokenRow.priority,

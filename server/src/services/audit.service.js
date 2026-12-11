@@ -3,6 +3,7 @@ import { redactPii } from '../utils/logger.js';
 
 export async function recordAuditLog(
   {
+    branchId = null,
     actorUserId = null,
     actorRole = null,
     action,
@@ -15,6 +16,7 @@ export async function recordAuditLog(
 ) {
   const sql = `
     INSERT INTO audit_logs (
+      branch_id,
       actor_user_id,
       actor_role,
       action,
@@ -22,11 +24,12 @@ export async function recordAuditLog(
       entity_id,
       metadata,
       ip_address
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   const sanitizedMetadata = metadata ? JSON.stringify(redactPii(metadata)) : null;
   const params = [
+    branchId,
     actorUserId,
     actorRole,
     action,
@@ -59,13 +62,17 @@ function parseMetadata(raw) {
 
 export function createAuditService({ query = defaultQuery } = {}) {
   return {
-    async listAuditLogs({ action, entityType, limit = 50, offset = 0 } = {}) {
+    async listAuditLogs({ branchId = null, action, entityType, limit = 50, offset = 0 } = {}) {
       const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 100);
       const safeOffset = Math.max(Number.parseInt(offset, 10) || 0, 0);
 
       const conditions = [];
       const params = [];
 
+      if (branchId !== null && branchId !== undefined) {
+        conditions.push('a.branch_id = ?');
+        params.push(branchId);
+      }
       if (action) {
         conditions.push('a.action = ?');
         params.push(action);
@@ -77,7 +84,7 @@ export function createAuditService({ query = defaultQuery } = {}) {
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const rows = await query(
-        `SELECT a.id, a.actor_user_id, a.actor_role, a.action, a.entity_type,
+        `SELECT a.id, a.branch_id, a.actor_user_id, a.actor_role, a.action, a.entity_type,
                 a.entity_id, a.metadata, a.ip_address, a.created_at,
                 u.full_name AS actor_name
            FROM audit_logs a
@@ -90,6 +97,7 @@ export function createAuditService({ query = defaultQuery } = {}) {
 
       return rows.map((row) => ({
         id: row.id,
+        branchId: row.branch_id ?? null,
         actorUserId: row.actor_user_id ?? null,
         actorName: row.actor_name ?? null,
         actorRole: row.actor_role ?? null,

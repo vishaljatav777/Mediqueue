@@ -37,21 +37,32 @@ export async function query(sql, params = []) {
   return rows;
 }
 
-export async function withTransaction(work) {
-  const connection = await getPool().getConnection();
-  try {
-    await connection.beginTransaction();
-    const result = await work(connection);
-    await connection.commit();
-    return result;
-  } catch (error) {
+export async function withTransaction(work, { maxDeadlockRetries = 2 } = {}) {
+  let attempt = 0;
+
+  while (true) {
+    const connection = await getPool().getConnection();
     try {
-      await connection.rollback();
-    } catch {
-      // Preserve original transaction failure if rollback also fails
+      await connection.beginTransaction();
+      const result = await work(connection);
+      await connection.commit();
+      return result;
+    } catch (error) {
+      try {
+        await connection.rollback();
+      } catch {
+        // Preserve original transaction failure if rollback also fails
+      }
+
+      const isDeadlock = error?.code === 'ER_LOCK_DEADLOCK' || error?.errno === 1213;
+      if (isDeadlock && attempt < maxDeadlockRetries) {
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15 + Math.floor(Math.random() * 25)));
+        continue;
+      }
+      throw error;
+    } finally {
+      connection.release();
     }
-    throw error;
-  } finally {
-    connection.release();
   }
 }

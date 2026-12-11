@@ -11,8 +11,10 @@ dist/
 build/
 coverage/
 
-# Logs & OS artifacts
+# Logs, backups & OS artifacts
 logs/
+backups/
+*_backup.sql
 *.log
 .DS_Store
 Thumbs.db

@@ -3,6 +3,8 @@ export function createTokenController(service) {
     async listPublicQueues(req, res, next) {
       try {
         const result = await service.listPublicQueues({
+          branchId: req.query.branchId,
+          branchCode: req.query.branchCode,
           departmentId: req.query.departmentId,
         });
         res.json(result);
@@ -14,6 +16,8 @@ export function createTokenController(service) {
     async trackPublicToken(req, res, next) {
       try {
         const result = await service.trackPublicToken({
+          branchId: req.query.branchId,
+          branchCode: req.query.branchCode,
           tokenNumber: req.query.tokenNumber,
         });
         res.json(result);
@@ -25,6 +29,7 @@ export function createTokenController(service) {
     async listStaffTokens(req, res, next) {
       try {
         const tokens = await service.listStaffTokens({
+          branchId: req.query.branchId,
           departmentId: req.query.departmentId,
           status: req.query.status,
           date: req.query.date,
@@ -39,6 +44,7 @@ export function createTokenController(service) {
     async issueToken(req, res, next) {
       try {
         const token = await service.issueToken({
+          branchId: req.body.branchId,
           departmentId: req.body.departmentId,
           patientName: req.body.patientName,
           patientPhone: req.body.patientPhone,
@@ -56,6 +62,7 @@ export function createTokenController(service) {
     async callNextToken(req, res, next) {
       try {
         const token = await service.callNextToken({
+          branchId: req.body.branchId,
           departmentId: req.body.departmentId,
           actor: req.user,
           ipAddress: req.ip,

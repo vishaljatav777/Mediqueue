@@ -21,7 +21,10 @@ export function createQueuePublicRouter({ tokenService }) {
   return router;
 }
 
-export function createTokenRouter({ tokenService }) {
+export function createTokenRouter({
+  tokenService,
+  authenticateMiddleware = authenticate,
+}) {
   const router = Router();
   const controller = createTokenController(tokenService);
   const trackRateLimiter = createRateLimiter({
@@ -36,7 +39,7 @@ export function createTokenRouter({ tokenService }) {
   // Protected staff operations
   router.get(
     '/',
-    authenticate,
+    authenticateMiddleware,
     authorize('admin', 'receptionist', 'doctor'),
     validate(listStaffTokensSchema),
     controller.listStaffTokens
@@ -44,7 +47,7 @@ export function createTokenRouter({ tokenService }) {
 
   router.post(
     '/',
-    authenticate,
+    authenticateMiddleware,
     authorize('admin', 'receptionist'),
     validate(issueTokenSchema),
     controller.issueToken
@@ -52,7 +55,7 @@ export function createTokenRouter({ tokenService }) {
 
   router.post(
     '/call-next',
-    authenticate,
+    authenticateMiddleware,
     authorize('admin', 'receptionist', 'doctor'),
     validate(callNextTokenSchema),
     controller.callNextToken
@@ -60,7 +63,7 @@ export function createTokenRouter({ tokenService }) {
 
   router.patch(
     '/:id/status',
-    authenticate,
+    authenticateMiddleware,
     authorize('admin', 'receptionist', 'doctor'),
     validate(updateTokenStatusSchema),
     controller.updateTokenStatus

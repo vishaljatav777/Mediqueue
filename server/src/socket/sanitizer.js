@@ -10,6 +10,7 @@ export function sanitizePublicToken(token) {
 
   return {
     id: token.id,
+    branchId: token.branchId ?? token.branch_id ?? null,
     departmentId: token.departmentId ?? token.department_id ?? null,
     departmentCode: token.departmentCode ?? token.department_code ?? null,
     departmentName: token.departmentName ?? token.department_name ?? null,
@@ -29,6 +30,7 @@ export function sanitizePublicToken(token) {
 export function sanitizePublicQueuePayload(payload = {}) {
   const sanitized = {
     eventType: payload.eventType ?? 'queue:updated',
+    branchId: payload.branchId ?? payload.branch_id ?? null,
     departmentId: payload.departmentId ?? payload.department_id ?? null,
     timestamp: payload.timestamp ?? new Date().toISOString(),
   };

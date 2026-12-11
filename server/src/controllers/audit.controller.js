@@ -3,6 +3,7 @@ export function createAuditController(service) {
     async listLogs(req, res, next) {
       try {
         const logs = await service.listAuditLogs({
+          branchId: req.user.branchId ?? 1,
           action: req.query.action,
           entityType: req.query.entityType,
           limit: req.query.limit,
