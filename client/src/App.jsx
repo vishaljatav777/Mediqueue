@@ -10,11 +10,11 @@ function AppShell() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <Link to="/" className="text-lg font-bold tracking-tight text-teal-700">
             MediQueue
           </Link>
-          <nav className="flex items-center gap-4 text-sm font-medium text-slate-700">
+          <nav className="flex flex-wrap items-center gap-3 text-sm font-medium text-slate-700 sm:gap-4">
             <Link to="/" className="hover:text-teal-700">
               Queue Display
             </Link>

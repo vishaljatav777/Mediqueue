@@ -21,3 +21,5 @@
 ## 2026-12-11
 - Verified 24/24 backend tests and executed a live MySQL + Express + Socket.IO E2E check (concurrent `queue_counters` token numbering, emergency priority ordering, state transitions, PII-free Socket.IO broadcasts, and `audit_logs` verification).
 - Confirmed running MediQueue backend (`http://localhost:5000`, `database: "connected"`, `CARD,GEN,ORTH,PED`) and Vite frontend (`http://localhost:5173`, `200 OK`).
+- Audited and fixed frontend queue/staff gaps: added `Re-queue` and `Call` actions for `skipped` tokens, `Skip / No-Show` label, status filter, `Call Next` department guard, loading/error/busy states, persistent Socket.IO subscription on `PublicQueuePage.jsx`, automatic admin audit refresh, and mobile responsive refinements (`App.jsx`, `PublicQueuePage.jsx`, `StaffDashboardPage.jsx`).
+- Added Vitest + React Testing Library integration tests (`client/tests/PublicQueuePage.test.jsx`, `client/tests/StaffWorkflow.test.jsx`); verified 3/3 frontend tests, `vite build`, and 24/24 backend tests.

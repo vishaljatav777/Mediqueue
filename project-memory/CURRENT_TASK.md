@@ -1,19 +1,19 @@
 # Current Task
 
 ## Current Development Objective
-Execute end-to-end live verification across MySQL, Express, Socket.IO, and the running dev servers (`http://localhost:5000` and `http://localhost:5173`).
+Complete frontend functional verification against backend API contracts, fix identified UI/workflow issues, and add automated frontend integration tests.
 
 ## Files Currently Being Modified
-- `project-memory/*.md` (session verification updates)
+- `client/src/App.jsx`, `client/src/pages/PublicQueuePage.jsx`, `client/src/pages/StaffDashboardPage.jsx`
+- `client/package.json`, `client/vite.config.js`, `client/tests/*`, `package.json`
+- `project-memory/*.md`
 
 ## Current Implementation State
-- 24/24 backend unit/route tests passing.
-- Live E2E check against MySQL + Express + Socket.IO passed (concurrent token numbering, priority ordering, state transitions, PII-stripped Socket.IO broadcasts, and audit logs verified).
-- Running dev servers verified at `http://localhost:5000` (`database: "connected"`, 4 seeded departments) and `http://localhost:5173` (`200 OK`).
-- Automated Chrome DevTools UI check blocked because Chrome remote debugging (`DevToolsActivePort`) is disabled locally.
+- Fixed missing `Re-queue` (`skipped -> waiting`) and `Call` (`skipped -> called`) actions, added `Skip / No-Show` labeling, status filter, `Call Next` department selection guard, loading/busy states, persistent Socket.IO listener on `PublicQueuePage` (no reconnect churn on filter changes), explicit API error alerts, and mobile-responsive header/form sizing.
+- Added Vitest + React Testing Library suite (`PublicQueuePage.test.jsx`, `StaffWorkflow.test.jsx`) — 3/3 passing; `vite build` passing; 24/24 backend tests passing.
 
 ## Immediate Blockers
-- Automated Chrome UI verification requires enabling remote debugging in Chrome (`chrome://inspect/#remote-debugging`) or manual testing in the browser at `http://localhost:5173`.
+- Chrome browser automation (`chrome_devtools`) cannot attach (`DevToolsActivePort` missing locally); verified via Vitest + RTL integration tests and live server HTTP checks instead.
 
 ## Next Action
-Open `http://localhost:5173` in your browser to sign in with the seeded admin account, create receptionist/doctor users, and complete interactive UI QA (or enable Chrome remote debugging so the browser agent can verify UI interactions).
+Prepare production deployment configuration (`NODE_ENV=production`, reverse proxy/TLS, DB backups) or add optional clinic enhancements (audit log pagination / printable token slip).

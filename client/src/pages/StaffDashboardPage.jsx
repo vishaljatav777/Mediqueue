@@ -27,6 +27,10 @@ export function StaffDashboardPage() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [queueTokens, setQueueTokens] = useState([]);
   const [selectedDeptId, setSelectedDeptId] = useState('');
+  const [selectedStatus, setSelectedStatus] = useState('');
+  const [loadingConsole, setLoadingConsole] = useState(true);
+  const [loadingTokens, setLoadingTokens] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState('');
   const [deptForm, setDeptForm] = useState({ code: '', name: '' });
   const [staffForm, setStaffForm] = useState({
@@ -44,12 +48,31 @@ export function StaffDashboardPage() {
     notes: '',
   });
 
+  const refreshAuditIfAdmin = useCallback(
+    async (role) => {
+      if (role !== 'admin' || !token) return;
+      try {
+        const res = await fetchAuditLogs({ limit: 25 }, token);
+        setAuditLogs(res.logs || []);
+      } catch {
+        // Non-blocking audit refresh
+      }
+    },
+    [token]
+  );
+
   const refreshTokens = useCallback(
-    async (deptFilter) => {
+    async (deptFilter, statusFilter, { silent = false } = {}) => {
       if (!token) return;
+      if (!silent) {
+        setLoadingTokens(true);
+      }
       try {
         const res = await fetchStaffTokens(
-          { departmentId: deptFilter ? Number(deptFilter) : undefined },
+          {
+            departmentId: deptFilter ? Number(deptFilter) : undefined,
+            status: statusFilter || undefined,
+          },
           token
         );
         setQueueTokens(res.tokens || []);
@@ -59,6 +82,10 @@ export function StaffDashboardPage() {
           return;
         }
         setError(err.message || 'Failed to load tokens');
+      } finally {
+        if (!silent) {
+          setLoadingTokens(false);
+        }
       }
     },
     [token, logout]
@@ -69,6 +96,8 @@ export function StaffDashboardPage() {
     let active = true;
 
     async function loadConsole() {
+      setLoadingConsole(true);
+      setError('');
       try {
         const meRes = await fetchCurrentStaff(token);
         if (!active) return;
@@ -87,8 +116,9 @@ export function StaffDashboardPage() {
           setDepartments(deptRes.departments);
           setStaffList(staffRes.staff);
           setAuditLogs(auditRes.logs || []);
-          if (deptRes.departments[0]) {
-            setTokenForm((f) => ({ ...f, departmentId: f.departmentId || String(deptRes.departments[0].id) }));
+          const activeDept = deptRes.departments.find((d) => d.isActive) || deptRes.departments[0];
+          if (activeDept) {
+            setTokenForm((f) => ({ ...f, departmentId: f.departmentId || String(activeDept.id) }));
           }
         } else {
           const deptRes = await fetchDepartments();
@@ -104,6 +134,10 @@ export function StaffDashboardPage() {
           return;
         }
         setError(err.message || 'Failed to load staff console');
+      } finally {
+        if (active) {
+          setLoadingConsole(false);
+        }
       }
     }
 
@@ -115,10 +149,10 @@ export function StaffDashboardPage() {
 
   useEffect(() => {
     if (!token) return;
-    refreshTokens(selectedDeptId);
+    refreshTokens(selectedDeptId, selectedStatus);
 
     const socket = getSocket();
-    const onQueueChange = () => refreshTokens(selectedDeptId);
+    const onQueueChange = () => refreshTokens(selectedDeptId, selectedStatus, { silent: true });
     socket.on('queue:token_issued', onQueueChange);
     socket.on('queue:token_updated', onQueueChange);
     socket.connect();
@@ -128,7 +162,7 @@ export function StaffDashboardPage() {
       socket.off('queue:token_updated', onQueueChange);
       socket.disconnect();
     };
-  }, [token, selectedDeptId, refreshTokens]);
+  }, [token, selectedDeptId, selectedStatus, refreshTokens]);
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
@@ -137,6 +171,7 @@ export function StaffDashboardPage() {
   async function handleIssueToken(event) {
     event.preventDefault();
     setError('');
+    setBusyAction(true);
     try {
       await issueToken(
         {
@@ -147,63 +182,89 @@ export function StaffDashboardPage() {
         token
       );
       setTokenForm((f) => ({ ...f, patientName: '', patientPhone: '', priority: 'normal', notes: '' }));
-      await refreshTokens(selectedDeptId);
+      await Promise.all([
+        refreshTokens(selectedDeptId, selectedStatus),
+        refreshAuditIfAdmin(profile?.role),
+      ]);
     } catch (err) {
       setError(err.message || 'Failed to issue token');
+    } finally {
+      setBusyAction(false);
     }
   }
 
   async function handleCallNext() {
     setError('');
-    const targetDept = Number(selectedDeptId || profile?.departmentId || departments[0]?.id);
+    const targetDept = Number(selectedDeptId || profile?.departmentId || 0);
     if (!targetDept) {
-      setError('Select a department first');
+      setError('Please select a specific department before calling the next patient');
       return;
     }
 
+    setBusyAction(true);
     try {
       await callNextToken(targetDept, token);
-      await refreshTokens(selectedDeptId);
+      await Promise.all([
+        refreshTokens(selectedDeptId, selectedStatus),
+        refreshAuditIfAdmin(profile?.role),
+      ]);
     } catch (err) {
       setError(err.message || 'Failed to call next token');
+    } finally {
+      setBusyAction(false);
     }
   }
 
   async function handleStatusAction(tokenId, status) {
     setError('');
+    setBusyAction(true);
     try {
       await updateTokenStatus(tokenId, { status }, token);
-      await refreshTokens(selectedDeptId);
+      await Promise.all([
+        refreshTokens(selectedDeptId, selectedStatus),
+        refreshAuditIfAdmin(profile?.role),
+      ]);
     } catch (err) {
       setError(err.message || 'Failed to update token status');
+    } finally {
+      setBusyAction(false);
     }
   }
 
   async function handleCreateDepartment(event) {
     event.preventDefault();
     setError('');
+    setBusyAction(true);
     try {
       const { department } = await createDepartment(deptForm, token);
       setDepartments((prev) => [...prev, department].sort((a, b) => a.name.localeCompare(b.name)));
       setDeptForm({ code: '', name: '' });
+      await refreshAuditIfAdmin(profile?.role);
     } catch (err) {
       setError(err.message || 'Failed to create department');
+    } finally {
+      setBusyAction(false);
     }
   }
 
   async function handleToggleDepartment(dept) {
     setError('');
+    setBusyAction(true);
     try {
       const { department } = await updateDepartment(dept.id, { isActive: !dept.isActive }, token);
       setDepartments((prev) => prev.map((item) => (item.id === department.id ? department : item)));
+      await refreshAuditIfAdmin(profile?.role);
     } catch (err) {
       setError(err.message || 'Failed to update department');
+    } finally {
+      setBusyAction(false);
     }
   }
 
   async function handleCreateStaff(event) {
     event.preventDefault();
     setError('');
+    setBusyAction(true);
     try {
       const payload = {
         fullName: staffForm.fullName,
@@ -221,18 +282,25 @@ export function StaffDashboardPage() {
         role: 'receptionist',
         departmentId: '',
       });
+      await refreshAuditIfAdmin(profile?.role);
     } catch (err) {
       setError(err.message || 'Failed to create staff account');
+    } finally {
+      setBusyAction(false);
     }
   }
 
   async function handleToggleStaff(member) {
     setError('');
+    setBusyAction(true);
     try {
       const { user: updated } = await updateStaffStatus(member.id, !member.isActive, token);
       setStaffList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      await refreshAuditIfAdmin(profile?.role);
     } catch (err) {
       setError(err.message || 'Failed to update staff status');
+    } finally {
+      setBusyAction(false);
     }
   }
 
@@ -240,14 +308,20 @@ export function StaffDashboardPage() {
 
   return (
     <section className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-semibold text-slate-900">Staff Queue Console</h1>
             <p className="mt-1 text-sm text-slate-600">
-              Signed in as <span className="font-medium text-slate-900">{profile?.fullName}</span> (
-              <span className="uppercase">{profile?.role}</span>
-              {profile?.departmentName ? ` · ${profile.departmentName}` : ''})
+              {loadingConsole ? (
+                'Verifying staff session...'
+              ) : (
+                <>
+                  Signed in as <span className="font-medium text-slate-900">{profile?.fullName}</span> (
+                  <span className="uppercase">{profile?.role}</span>
+                  {profile?.departmentName ? ` · ${profile.departmentName}` : ''})
+                </>
+              )}
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
@@ -267,7 +341,7 @@ export function StaffDashboardPage() {
       ) : null}
 
       {canIssueTokens ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <div className="flex items-center gap-2 text-slate-900">
             <ClipboardList className="h-5 w-5 text-teal-700" />
             <h2 className="text-lg font-semibold">Issue Patient Token</h2>
@@ -275,6 +349,7 @@ export function StaffDashboardPage() {
 
           <form onSubmit={handleIssueToken} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <select
+              aria-label="Token department"
               required
               value={tokenForm.departmentId}
               onChange={(e) => setTokenForm((f) => ({ ...f, departmentId: e.target.value }))}
@@ -306,6 +381,7 @@ export function StaffDashboardPage() {
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <select
+              aria-label="Token priority"
               value={tokenForm.priority}
               onChange={(e) => setTokenForm((f) => ({ ...f, priority: e.target.value }))}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -316,27 +392,29 @@ export function StaffDashboardPage() {
             </select>
             <button
               type="submit"
-              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+              disabled={busyAction}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Generate Token
+              {busyAction ? 'Working...' : 'Generate Token'}
             </button>
           </form>
         </div>
       ) : null}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-slate-900">
             <PhoneCall className="h-5 w-5 text-teal-700" />
             <h2 className="text-lg font-semibold">Today&apos;s Queue</h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
             {!(profile?.role === 'doctor' && profile?.departmentId) ? (
               <select
+                aria-label="Filter queue by department"
                 value={selectedDeptId}
                 onChange={(e) => setSelectedDeptId(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm sm:w-auto"
               >
                 <option value="">All Departments</option>
                 {departments.map((d) => (
@@ -346,10 +424,25 @@ export function StaffDashboardPage() {
                 ))}
               </select>
             ) : null}
+            <select
+              aria-label="Filter queue by status"
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm sm:w-auto"
+            >
+              <option value="">All Statuses</option>
+              <option value="waiting">Waiting</option>
+              <option value="called">Called</option>
+              <option value="in_consultation">In Consultation</option>
+              <option value="skipped">Skipped / No-Show</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
             <button
               type="button"
+              disabled={busyAction}
               onClick={handleCallNext}
-              className="rounded-lg bg-teal-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-teal-800"
+              className="w-full rounded-lg bg-teal-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
               Call Next
             </button>
@@ -369,7 +462,13 @@ export function StaffDashboardPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {queueTokens.length === 0 ? (
+              {loadingTokens ? (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-500">
+                    Loading today&apos;s queue...
+                  </td>
+                </tr>
+              ) : queueTokens.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-slate-500">
                     No tokens recorded today for the selected view.
@@ -383,23 +482,35 @@ export function StaffDashboardPage() {
                     <td className="py-2.5 pr-4 text-slate-600">{item.patientPhone}</td>
                     <td className="py-2.5 pr-4 uppercase text-slate-700">{item.priority}</td>
                     <td className="py-2.5 pr-4 uppercase text-slate-700">
-                      {item.status.replace('_', ' ')}
+                      {item.status === 'skipped' ? 'SKIPPED / NO-SHOW' : item.status.replace('_', ' ')}
                     </td>
                     <td className="flex flex-wrap gap-1.5 py-2.5">
-                      {item.status === 'waiting' ? (
+                      {item.status === 'waiting' || item.status === 'skipped' ? (
                         <button
                           type="button"
+                          disabled={busyAction}
                           onClick={() => handleStatusAction(item.id, 'called')}
-                          className="rounded bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                          className="rounded bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
                         >
                           Call
+                        </button>
+                      ) : null}
+                      {item.status === 'skipped' ? (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => handleStatusAction(item.id, 'waiting')}
+                          className="rounded bg-sky-50 px-2 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
+                        >
+                          Re-queue
                         </button>
                       ) : null}
                       {item.status === 'called' ? (
                         <button
                           type="button"
+                          disabled={busyAction}
                           onClick={() => handleStatusAction(item.id, 'in_consultation')}
-                          className="rounded bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                          className="rounded bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
                         >
                           Start
                         </button>
@@ -407,8 +518,9 @@ export function StaffDashboardPage() {
                       {item.status === 'in_consultation' ? (
                         <button
                           type="button"
+                          disabled={busyAction}
                           onClick={() => handleStatusAction(item.id, 'completed')}
-                          className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                          className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
                         >
                           Complete
                         </button>
@@ -416,10 +528,11 @@ export function StaffDashboardPage() {
                       {item.status === 'waiting' || item.status === 'called' ? (
                         <button
                           type="button"
+                          disabled={busyAction}
                           onClick={() => handleStatusAction(item.id, 'skipped')}
-                          className="rounded bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                          className="rounded bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
                         >
-                          Skip
+                          Skip / No-Show
                         </button>
                       ) : null}
                       {canIssueTokens &&
@@ -427,8 +540,9 @@ export function StaffDashboardPage() {
                       item.status !== 'cancelled' ? (
                         <button
                           type="button"
+                          disabled={busyAction}
                           onClick={() => handleStatusAction(item.id, 'cancelled')}
-                          className="rounded bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                          className="rounded bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                         >
                           Cancel
                         </button>
@@ -442,7 +556,7 @@ export function StaffDashboardPage() {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex items-center gap-2 text-slate-900">
           <Building2 className="h-5 w-5 text-teal-700" />
           <h2 className="text-lg font-semibold">Clinical Departments</h2>
@@ -461,8 +575,9 @@ export function StaffDashboardPage() {
               {profile?.role === 'admin' ? (
                 <button
                   type="button"
+                  disabled={busyAction}
                   onClick={() => handleToggleDepartment(dept)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold disabled:opacity-50 ${
                     dept.isActive
                       ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -476,14 +591,14 @@ export function StaffDashboardPage() {
         </div>
 
         {profile?.role === 'admin' ? (
-          <form onSubmit={handleCreateDepartment} className="mt-5 flex flex-wrap gap-3">
+          <form onSubmit={handleCreateDepartment} className="mt-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             <input
               type="text"
               required
               value={deptForm.code}
               onChange={(e) => setDeptForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
               placeholder="Code (e.g. ENT)"
-              className="w-36 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm sm:w-36"
             />
             <input
               type="text"
@@ -491,11 +606,12 @@ export function StaffDashboardPage() {
               value={deptForm.name}
               onChange={(e) => setDeptForm((f) => ({ ...f, name: e.target.value }))}
               placeholder="Department name"
-              className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-w-[200px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <button
               type="submit"
-              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+              disabled={busyAction}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
               Add Department
             </button>
@@ -504,7 +620,7 @@ export function StaffDashboardPage() {
       </div>
 
       {profile?.role === 'admin' ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <div className="flex items-center gap-2 text-slate-900">
             <Users className="h-5 w-5 text-teal-700" />
             <h2 className="text-lg font-semibold">Staff Accounts</h2>
@@ -560,7 +676,8 @@ export function StaffDashboardPage() {
               </select>
               <button
                 type="submit"
-                className="shrink-0 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                disabled={busyAction}
+                className="shrink-0 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
               >
                 Add
               </button>
@@ -588,7 +705,7 @@ export function StaffDashboardPage() {
                     <td className="py-2.5">
                       <button
                         type="button"
-                        disabled={member.id === profile?.id}
+                        disabled={busyAction || member.id === profile?.id}
                         onClick={() => handleToggleStaff(member)}
                         className={`rounded-md px-2.5 py-1 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
                           member.isActive
@@ -601,14 +718,14 @@ export function StaffDashboardPage() {
                     </td>
                   </tr>
                 ))}
-            </tbody>
+              </tbody>
             </table>
           </div>
         </div>
       ) : null}
 
       {profile?.role === 'admin' ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-slate-900">
               <History className="h-5 w-5 text-teal-700" />
@@ -616,14 +733,7 @@ export function StaffDashboardPage() {
             </div>
             <button
               type="button"
-              onClick={async () => {
-                try {
-                  const res = await fetchAuditLogs({ limit: 25 }, token);
-                  setAuditLogs(res.logs || []);
-                } catch (err) {
-                  setError(err.message || 'Failed to refresh audit logs');
-                }
-              }}
+              onClick={() => refreshAuditIfAdmin(profile?.role)}
               className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
               Refresh

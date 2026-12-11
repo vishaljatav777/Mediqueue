@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, Clock, Search } from 'lucide-react';
 import {
   fetchDepartments,
@@ -20,16 +20,29 @@ export function PublicQueuePage() {
   const [departments, setDepartments] = useState([]);
   const [selectedDepartment, setSelectedDepartment] = useState('');
   const [tokens, setTokens] = useState([]);
+  const [loadingQueue, setLoadingQueue] = useState(true);
+  const [queueError, setQueueError] = useState('');
   const [trackInput, setTrackInput] = useState('');
+  const [tracking, setTracking] = useState(false);
   const [trackedResult, setTrackedResult] = useState(null);
   const [trackError, setTrackError] = useState('');
+  const selectedDeptRef = useRef(selectedDepartment);
+  selectedDeptRef.current = selectedDepartment;
 
-  const loadQueue = useCallback(async (deptId) => {
+  const loadQueue = useCallback(async (deptId, { silent = false } = {}) => {
+    if (!silent) {
+      setLoadingQueue(true);
+    }
+    setQueueError('');
     try {
       const res = await fetchPublicQueues(deptId || undefined);
       setTokens(res.tokens || []);
-    } catch {
-      // Keep current view if refresh fails
+    } catch (err) {
+      setQueueError(err.message || 'Unable to load live queue data');
+    } finally {
+      if (!silent) {
+        setLoadingQueue(false);
+      }
     }
   }, []);
 
@@ -48,7 +61,9 @@ export function PublicQueuePage() {
       .then((res) => {
         if (active) setDepartments(res.departments || []);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) setQueueError(err.message || 'Unable to load departments');
+      });
 
     return () => {
       active = false;
@@ -57,16 +72,18 @@ export function PublicQueuePage() {
 
   useEffect(() => {
     loadQueue(selectedDepartment);
+  }, [selectedDepartment, loadQueue]);
 
+  useEffect(() => {
     const socket = getSocket();
-    const onConnect = () => {
-      setSocketConnected(true);
-      if (selectedDepartment) {
-        socket.emit('queue:subscribe', Number(selectedDepartment));
+    const onConnect = () => setSocketConnected(true);
+    const onDisconnect = () => setSocketConnected(false);
+    const onQueueChange = (payload) => {
+      const activeDept = selectedDeptRef.current;
+      if (!activeDept || !payload?.departmentId || Number(payload.departmentId) === Number(activeDept)) {
+        loadQueue(activeDept, { silent: true });
       }
     };
-    const onDisconnect = () => setSocketConnected(false);
-    const onQueueChange = () => loadQueue(selectedDepartment);
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
@@ -75,28 +92,32 @@ export function PublicQueuePage() {
     socket.connect();
 
     return () => {
-      if (selectedDepartment) {
-        socket.emit('queue:unsubscribe', Number(selectedDepartment));
-      }
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('queue:token_issued', onQueueChange);
       socket.off('queue:token_updated', onQueueChange);
       socket.disconnect();
     };
-  }, [selectedDepartment, loadQueue]);
+  }, [loadQueue]);
 
   async function handleTrackSubmit(event) {
     event.preventDefault();
     setTrackError('');
     setTrackedResult(null);
-    if (!trackInput.trim()) return;
+    const trimmed = trackInput.trim().toUpperCase();
+    if (!trimmed) {
+      setTrackError('Please enter a token number (e.g. GEN-001)');
+      return;
+    }
 
+    setTracking(true);
     try {
-      const res = await trackPublicToken(trackInput.trim().toUpperCase());
+      const res = await trackPublicToken(trimmed);
       setTrackedResult(res);
     } catch (err) {
       setTrackError(err.message || 'Token not found');
+    } finally {
+      setTracking(false);
     }
   }
 
@@ -105,8 +126,8 @@ export function PublicQueuePage() {
 
   return (
     <section className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-2xl font-semibold text-slate-900">Live Queue Display</h1>
             <p className="mt-1 text-sm text-slate-600">
@@ -118,7 +139,7 @@ export function PublicQueuePage() {
               aria-label="Filter by department"
               value={selectedDepartment}
               onChange={(e) => setSelectedDepartment(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 sm:w-auto"
             >
               <option value="">All Departments</option>
               {departments.map((dept) => (
@@ -139,27 +160,39 @@ export function PublicQueuePage() {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      {queueError ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+        >
+          {queueError}
+        </div>
+      ) : null}
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <h2 className="text-base font-semibold text-slate-900">Track Your Token</h2>
-        <form onSubmit={handleTrackSubmit} className="mt-3 flex flex-wrap gap-3">
+        <form onSubmit={handleTrackSubmit} className="mt-3 flex flex-col gap-3 sm:flex-row">
           <input
             type="text"
             value={trackInput}
             onChange={(e) => setTrackInput(e.target.value.toUpperCase())}
             placeholder="Enter token (e.g. GEN-001)"
-            className="w-64 rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase sm:w-64"
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            disabled={tracking}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Search className="h-4 w-4" />
-            Check Status
+            {tracking ? 'Checking...' : 'Check Status'}
           </button>
         </form>
 
         {trackError ? (
-          <p className="mt-3 text-sm text-rose-700">{trackError}</p>
+          <p role="alert" className="mt-3 text-sm text-rose-700">
+            {trackError}
+          </p>
         ) : null}
 
         {trackedResult ? (
@@ -179,9 +212,11 @@ export function PublicQueuePage() {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <h2 className="text-lg font-semibold text-slate-900">Now Serving</h2>
-          {nowServing.length === 0 ? (
+          {loadingQueue ? (
+            <p className="mt-4 text-sm text-slate-500">Loading active tokens...</p>
+          ) : nowServing.length === 0 ? (
             <p className="mt-4 text-sm text-slate-500">No tokens currently called or in consultation.</p>
           ) : (
             <div className="mt-4 space-y-3">
@@ -206,9 +241,11 @@ export function PublicQueuePage() {
           )}
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <h2 className="text-lg font-semibold text-slate-900">Waiting Queue ({waitingList.length})</h2>
-          {waitingList.length === 0 ? (
+          {loadingQueue ? (
+            <p className="mt-4 text-sm text-slate-500">Loading waiting queue...</p>
+          ) : waitingList.length === 0 ? (
             <p className="mt-4 text-sm text-slate-500">No patients currently waiting.</p>
           ) : (
             <div className="mt-4 space-y-2.5">

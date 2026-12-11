@@ -39,14 +39,15 @@
 - `server/src/utils/errors.js` & `logger.js` — `AppError` subclasses and PII-redacting JSON logger.
 
 ### Frontend (`client/`)
-- `client/vite.config.js` — Vite + React + Tailwind v4 plugin configuration.
-- `client/src/App.jsx` — Top navigation shell and routes (`/`, `/login`, `/staff`).
+- `client/vite.config.js` — Vite + React + Tailwind v4 + Vitest (`jsdom`) configuration.
+- `client/tests/setup.js`, `PublicQueuePage.test.jsx`, `StaffWorkflow.test.jsx` — React Testing Library frontend integration tests.
+- `client/src/App.jsx` — Responsive top navigation shell and routes (`/`, `/login`, `/staff`).
 - `client/src/context/AuthContext.jsx` — Session storage auth wrapper.
 - `client/src/services/api.js` — REST helpers for health, auth, staff, departments, public queues/tracking, and token workflows.
 - `client/src/services/socket.js` — Socket.IO client singleton.
-- `client/src/pages/PublicQueuePage.jsx` — Real-time public queue display ("Now Serving" / "Waiting") + token status tracker over REST + Socket.IO.
+- `client/src/pages/PublicQueuePage.jsx` — Real-time public queue display ("Now Serving" / "Waiting") + token tracker with loading/error states and persistent Socket.IO listener.
 - `client/src/pages/StaffLoginPage.jsx` — Staff sign-in form wired to `POST /api/auth/login`.
-- `client/src/pages/StaffDashboardPage.jsx` — Role-verified staff console for token issuance, call-next, consultation workflow, and admin department/staff management.
+- `client/src/pages/StaffDashboardPage.jsx` — Role-verified staff console with status filtering, Call Next, Skip/No-Show, Re-queue, loading/busy guards, and admin management + audit history.
 
 ## Dependencies Between Major Modules
 - `server/src/app.js` -> `routes/*`, `services/*`, `middleware/errorHandler.js`
