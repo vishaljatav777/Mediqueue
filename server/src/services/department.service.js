@@ -13,6 +13,7 @@ export function mapDepartment(row) {
     branchId: row.branch_id ?? 1,
     code: row.code,
     name: row.name,
+    assignmentMode: row.assignment_mode ?? 'single_doctor',
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -27,7 +28,7 @@ export function createDepartmentService({
 } = {}) {
   async function findById(id) {
     const rows = await query(
-      `SELECT id, branch_id, code, name, is_active, created_at, updated_at
+      `SELECT id, branch_id, code, name, assignment_mode, is_active, created_at, updated_at
          FROM departments
         WHERE id = ?
         LIMIT 1`,
@@ -45,11 +46,11 @@ export function createDepartmentService({
       }
 
       const sql = includeInactive
-        ? `SELECT id, branch_id, code, name, is_active, created_at, updated_at
+        ? `SELECT id, branch_id, code, name, assignment_mode, is_active, created_at, updated_at
              FROM departments
             WHERE branch_id = ?
             ORDER BY name ASC`
-        : `SELECT id, branch_id, code, name, is_active, created_at, updated_at
+        : `SELECT id, branch_id, code, name, assignment_mode, is_active, created_at, updated_at
              FROM departments
             WHERE branch_id = ? AND is_active = 1
             ORDER BY name ASC`;
@@ -58,15 +59,22 @@ export function createDepartmentService({
       return rows.map(mapDepartment);
     },
 
-    async createDepartment({ code, name, branchId: requestedBranchId, actor, ipAddress = null }) {
+    async createDepartment({
+      code,
+      name,
+      assignmentMode = 'single_doctor',
+      branchId: requestedBranchId,
+      actor,
+      ipAddress = null,
+    }) {
       const actorBranchId = actor?.branchId ?? 1;
       assertStaffBranchAccess(actorBranchId, requestedBranchId);
 
       try {
         const createdId = await withTransaction(async (connection) => {
           const [insertResult] = await connection.execute(
-            'INSERT INTO departments (branch_id, code, name) VALUES (?, ?, ?)',
-            [actorBranchId, code, name]
+            'INSERT INTO departments (branch_id, code, name, assignment_mode) VALUES (?, ?, ?, ?)',
+            [actorBranchId, code, name, assignmentMode]
           );
 
           await recordAuditLog(
@@ -77,7 +85,7 @@ export function createDepartmentService({
               action: 'DEPARTMENT_CREATED',
               entityType: 'department',
               entityId: insertResult.insertId,
-              metadata: { code, name },
+              metadata: { code, name, assignmentMode },
               ipAddress,
             },
             connection
@@ -95,25 +103,48 @@ export function createDepartmentService({
       }
     },
 
-    async updateDepartment({ id, name, isActive, actor, ipAddress = null }) {
+    async updateDepartment({ id, name, isActive, assignmentMode, actor, ipAddress = null }) {
       const actorBranchId = actor?.branchId ?? 1;
 
       await withTransaction(async (connection) => {
         const [rows] = await connection.execute(
-          'SELECT id, branch_id, name, is_active FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
+          'SELECT id, branch_id, name, assignment_mode, is_active FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
           [id]
         );
         if (rows.length === 0) {
           throw new NotFoundError('Department not found');
         }
-        assertStaffBranchAccess(actorBranchId, rows[0].branch_id ?? 1);
+        const deptBranchId = rows[0].branch_id ?? 1;
+        assertStaffBranchAccess(actorBranchId, deptBranchId);
 
         const nextName = name !== undefined ? name : rows[0].name;
         const nextActive = isActive !== undefined ? (isActive ? 1 : 0) : rows[0].is_active;
+        const nextAssignmentMode =
+          assignmentMode !== undefined ? assignmentMode : rows[0].assignment_mode ?? 'single_doctor';
+
+        if (rows[0].assignment_mode === 'multi_doctor' && nextAssignmentMode === 'single_doctor') {
+          const [availableDocs] = await connection.execute(
+            `SELECT dp.id
+               FROM doctor_profiles dp
+               INNER JOIN staff_users su ON su.id = dp.staff_user_id
+              WHERE dp.branch_id = ?
+                AND dp.department_id = ?
+                AND dp.is_active = 1
+                AND su.is_active = 1
+                AND dp.availability_status = 'available'
+              FOR UPDATE`,
+            [deptBranchId, id]
+          );
+          if (availableDocs.length > 1) {
+            throw new ConflictError(
+              'Cannot switch department to single_doctor while more than one doctor is available for assignments'
+            );
+          }
+        }
 
         await connection.execute(
-          'UPDATE departments SET name = ?, is_active = ? WHERE id = ?',
-          [nextName, nextActive, id]
+          'UPDATE departments SET name = ?, assignment_mode = ?, is_active = ? WHERE id = ?',
+          [nextName, nextAssignmentMode, nextActive, id]
         );
 
         await recordAuditLog(
@@ -124,7 +155,11 @@ export function createDepartmentService({
             action: 'DEPARTMENT_UPDATED',
             entityType: 'department',
             entityId: id,
-            metadata: { name: nextName, isActive: Boolean(nextActive) },
+            metadata: {
+              name: nextName,
+              assignmentMode: nextAssignmentMode,
+              isActive: Boolean(nextActive),
+            },
             ipAddress,
           },
           connection

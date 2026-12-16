@@ -8,13 +8,26 @@ export const loginSchema = {
 };
 
 export const createStaffSchema = {
-  body: z.object({
-    fullName: z.string().trim().min(2).max(120),
-    email: z.string().trim().email().max(191),
-    password: z.string().min(8).max(128),
-    role: z.enum(['admin', 'receptionist', 'doctor']),
-    departmentId: z.coerce.number().int().positive().nullable().optional(),
-  }),
+  body: z
+    .object({
+      fullName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(191),
+      password: z.string().min(8).max(128),
+      role: z.enum(['admin', 'receptionist', 'doctor']),
+      departmentId: z.coerce.number().int().positive().nullable().optional(),
+      specialization: z.string().trim().max(120).nullable().optional(),
+      qualification: z.string().trim().max(120).nullable().optional(),
+      roomNumber: z.string().trim().max(32).nullable().optional(),
+    })
+    .superRefine((data, ctx) => {
+      if (data.role === 'doctor' && (data.departmentId === undefined || data.departmentId === null)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['departmentId'],
+          message: 'Department is required when creating a doctor account',
+        });
+      }
+    }),
 };
 
 export const updateStaffStatusSchema = {

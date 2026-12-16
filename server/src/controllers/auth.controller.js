@@ -77,6 +77,9 @@ export function createAuthController(service) {
           password: req.body.password,
           role: req.body.role,
           departmentId: req.body.departmentId ?? null,
+          specialization: req.body.specialization ?? null,
+          qualification: req.body.qualification ?? null,
+          roomNumber: req.body.roomNumber ?? null,
           actor: req.user,
           ipAddress: req.ip,
         });

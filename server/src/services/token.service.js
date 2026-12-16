@@ -2,6 +2,7 @@ import { query as defaultQuery, withTransaction as defaultWithTransaction } from
 import { getBranchDefaults } from '../config/env.js';
 import { recordAuditLog as defaultRecordAuditLog } from './audit.service.js';
 import { assertStaffBranchAccess, createBranchService } from './branch.service.js';
+import { resolveDoctorAccountWithExecutor } from './doctor.service.js';
 import { emitPublicQueueUpdate as defaultEmitPublicQueueUpdate } from '../socket/index.js';
 import { sanitizePublicToken } from '../socket/sanitizer.js';
 import { formatQueueDate } from '../utils/timezone.js';
@@ -51,6 +52,8 @@ export function mapStaffToken(row) {
     status: row.status,
     assignedDoctorId: row.assigned_doctor_id ?? null,
     assignedDoctorName: row.assigned_doctor_name ?? null,
+    reassignmentRequired: Boolean(row.reassignment_required),
+    reassignmentReason: row.reassignment_reason ?? null,
     calledAt: row.called_at ?? null,
     startedAt: row.started_at ?? null,
     completedAt: row.completed_at ?? null,
@@ -79,17 +82,28 @@ export function createTokenService({
   nowProvider = () => new Date(),
   branchService = createBranchService({ query }),
   defaultTimeZoneProvider = () => getBranchDefaults().defaultTimeZone,
+  resolveDoctorAccount = async (staffUserId, branchId, connection) => {
+    const executor = connection
+      ? async (sql, params) => {
+          const [rows] = await connection.execute(sql, params);
+          return rows;
+        }
+      : query;
+    return resolveDoctorAccountWithExecutor(executor, { staffUserId, branchId });
+  },
 } = {}) {
   const BASE_SELECT = `
     SELECT t.id, t.branch_id, t.department_id, t.queue_date, t.sequence_number, t.token_number,
            t.patient_name, t.patient_phone, t.priority, t.status,
-           t.assigned_doctor_id, t.called_at, t.started_at, t.completed_at,
+           t.assigned_doctor_id, t.reassignment_required, t.reassignment_reason,
+           t.called_at, t.started_at, t.completed_at,
            t.notes, t.created_by, t.created_at, t.updated_at,
            d.code AS department_code, d.name AS department_name,
            doc.full_name AS assigned_doctor_name
       FROM tokens t
       INNER JOIN departments d ON d.id = t.department_id
-      LEFT JOIN staff_users doc ON doc.id = t.assigned_doctor_id
+      LEFT JOIN doctor_profiles dp ON dp.id = t.assigned_doctor_id
+      LEFT JOIN staff_users doc ON doc.id = dp.staff_user_id
   `;
 
   async function findTokenRowById(id) {
@@ -117,16 +131,23 @@ export function createTokenService({
     if (assignedDoctorId !== undefined) {
       if (assignedDoctorId !== null) {
         const [docRows] = await connection.execute(
-          `SELECT id, branch_id, role, is_active FROM staff_users WHERE id = ? LIMIT 1`,
+          `SELECT dp.id, dp.branch_id, dp.department_id, dp.is_active,
+                  su.role, su.is_active AS staff_is_active
+             FROM doctor_profiles dp
+             INNER JOIN staff_users su ON su.id = dp.staff_user_id
+            WHERE dp.id = ?
+            LIMIT 1`,
           [assignedDoctorId]
         );
         if (
           docRows.length === 0 ||
           docRows[0].role !== 'doctor' ||
           !docRows[0].is_active ||
-          Number(docRows[0].branch_id ?? 1) !== Number(tokenBranchId)
+          !docRows[0].staff_is_active ||
+          Number(docRows[0].branch_id ?? 1) !== Number(tokenBranchId) ||
+          Number(docRows[0].department_id) !== Number(tokenRow.department_id)
         ) {
-          throw new NotFoundError('Assigned active doctor not found in this branch');
+          throw new NotFoundError('Assigned active doctor profile not found in this department and branch');
         }
       }
       nextDoctorId = assignedDoctorId;
@@ -135,7 +156,8 @@ export function createTokenService({
       !nextDoctorId &&
       (nextStatus === 'called' || nextStatus === 'in_consultation')
     ) {
-      nextDoctorId = actor.id;
+      const doctorAccount = await resolveDoctorAccount(actor.id, tokenBranchId, connection);
+      nextDoctorId = doctorAccount.doctorProfileId;
     }
 
     const nextNotes = notes !== undefined ? notes : tokenRow.notes;

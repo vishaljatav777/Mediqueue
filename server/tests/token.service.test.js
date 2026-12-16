@@ -208,3 +208,71 @@ test('listPublicQueues and trackPublicToken strip patient PII', async () => {
   assert.equal('patient_phone' in tracked.token, false);
   assert.equal('notes' in tracked.token, false);
 });
+
+test('updateTokenStatus resolves canonical doctor_profiles.id rather than actor.id when claiming unassigned token', async () => {
+  const updates = [];
+  const service = createTokenService({
+    query: async () => [
+      {
+        id: 77,
+        branch_id: 1,
+        department_id: 1,
+        department_code: 'GEN',
+        department_name: 'General Medicine',
+        queue_date: '2026-12-16',
+        sequence_number: 1,
+        token_number: 'GEN-001',
+        patient_name: 'Patient A',
+        patient_phone: '9876543210',
+        priority: 'normal',
+        status: 'called',
+        assigned_doctor_id: 42,
+        assigned_doctor_name: 'Dr. Rao',
+        reassignment_required: 0,
+        reassignment_reason: null,
+        created_at: '2026-12-16T10:00:00.000Z',
+        updated_at: '2026-12-16T10:00:00.000Z',
+      },
+    ],
+    withTransaction: async (fn) =>
+      fn({
+        execute: async (sql, params) => {
+          updates.push({ sql, params });
+          if (sql.includes('FROM tokens')) {
+            return [
+              [
+                {
+                  id: 77,
+                  branch_id: 1,
+                  department_id: 1,
+                  token_number: 'GEN-001',
+                  status: 'waiting',
+                  assigned_doctor_id: null,
+                  notes: null,
+                },
+              ],
+            ];
+          }
+          return [{}];
+        },
+      }),
+    resolveDoctorAccount: async (staffUserId, branchId) => {
+      assert.equal(staffUserId, 7);
+      assert.equal(branchId, 1);
+      return { doctorProfileId: 42, staffUserId: 7, branchId: 1, departmentId: 1 };
+    },
+    recordAuditLog: async () => 1,
+    emitPublicQueueUpdate: () => {},
+  });
+
+  const updated = await service.updateTokenStatus({
+    tokenId: 77,
+    status: 'called',
+    actor: { id: 7, branchId: 1, role: 'doctor', departmentId: 1 },
+  });
+
+  const updateCall = updates.find((u) => u.sql.includes('UPDATE tokens'));
+  assert.equal(updateCall.params[1], 42);
+  assert.notEqual(updateCall.params[1], 7);
+  assert.equal(updated.assignedDoctorId, 42);
+});

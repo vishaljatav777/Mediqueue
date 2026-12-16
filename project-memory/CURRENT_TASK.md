@@ -1,27 +1,24 @@
 # Current Task
 
 ## Current Development Objective
-Pre-Workstream 3 release engineering preparation: create & verify a post-003 `mediqueue` backup, reconcile `project-memory/` documentation with actual WS1/WS2 & live DB state (`003`), and confirm Git safety before starting Workstream 3.
+Workstream 3 — Milestone 3A (Doctor Foundation): `doctor_profiles`, canonical `doctor_profiles.id` resolution (`resolveDoctorAccount`), `departments.assignment_mode`, doctor staff lifecycle sync, explicit doctor availability & non-silent unavailability flagging, and partial-safe migration `004_workstream3_doctors.sql`.
 
 ## Files Currently Being Modified
-- `project-memory/API_REFERENCE.md`
-- `project-memory/ARCHITECTURE.md`
-- `project-memory/CHANGELOG.md`
-- `project-memory/CURRENT_TASK.md`
-- `project-memory/DATABASE_SCHEMA.md`
-- `project-memory/FILE_MAP.md`
-- `project-memory/IMPLEMENTATION_STATUS.md`
-- `project-memory/KNOWN_ISSUES.md`
-- `project-memory/NEXT_STEPS.md`
+- `server/migrations/004_workstream3_doctors.sql`
+- `server/src/app.js`
+- `server/src/services/doctor.service.js`, `server/src/controllers/doctor.controller.js`, `server/src/routes/doctor.routes.js`, `server/src/validators/doctor.validator.js`
+- `server/src/services/department.service.js`, `department.controller.js`, `department.routes.js`, `department.validator.js`
+- `server/src/services/auth.service.js`, `auth.controller.js`, `auth.validator.js`
+- `server/src/services/token.service.js`
+- `server/tests/doctor.service.test.js`, `token.service.test.js`, `integration/workstream1.db.test.js`, `integration/workstream2.db.test.js`, `integration/workstream3_m3a.db.test.js`
+- `project-memory/*.md`
 
 ## Current Implementation State
-- **Workstream 1 (Branch Foundation & Hospital-Local Queue Dates):** Completed and applied (`002_stabilization.sql`, Branch `1` `MAIN` set to `Asia/Kolkata`).
-- **Workstream 2 (JWT Token Revocation & Staff Session Security):** Completed and migration `003_workstream2_auth.sql` applied on live `mediqueue` (`staff_users.token_version = 1` for `id = 1`; running server on port `5000` reloaded with latest `auth.service.js`).
-- **Live DB State:** Migration `003` is applied cleanly on `mediqueue`; post-003 full backup created at `C:\Project\Mediqueue\backups\mediqueue_post_003_2026-12-11_16-14-18.sql` (`16338` bytes) and validated by restoring into isolated temporary `mediqueue_backup_verify`.
-- **Verification Gap:** Read-only runtime auth checks passed on port `5000`, while live mutating auth endpoints (`login`, `logout`, `logout-all`, `change-password`, `PATCH /api/staff/:id/password`, `revoke-tokens`, `PATCH /api/staff/:id/status`) have not yet been manually tested against the live DB.
+- Milestone 3A implemented and verified (`39/39` unit/route tests and `8/8` isolated real-MySQL integration tests passing); auto-assignment, `call-next` isolation, reassignment APIs (`Milestone 3B`), and frontend changes (`Milestone 3C`) intentionally excluded.
+- **Live DB Status:** Local `mediqueue` remains untouched at migration `003` (`004_workstream3_doctors.sql` NOT executed yet; awaiting explicit review & approval).
 
 ## Immediate Blockers
-- None (awaiting user approval to commit WS1+WS2 changes on `main` and/or begin Workstream 3).
+- None (awaiting review and approval to back up `mediqueue` and apply `004_workstream3_doctors.sql` before starting Milestone 3B).
 
 ## Next Action
-Prepare and review **Workstream 3** (`doctor_profiles`, `assignment_mode`, doctor identity resolution, and multi-doctor `call-next` queue isolation), and optionally manually exercise live mutating auth endpoints and commit WS1+WS2 on `main` once approved.
+Review Milestone 3A implementation, back up local `mediqueue`, apply `004_workstream3_doctors.sql` (`npm --prefix server run migrate`), and then proceed to **Milestone 3B** (preferred/auto/manual token assignment, `call-next` isolation, and `PATCH /api/tokens/:id/reassign`).

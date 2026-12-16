@@ -1,14 +1,17 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query as defaultQuery, withTransaction as defaultWithTransaction } from '../config/db.js';
-import { getJwtConfig } from '../config/env.js';
+import { getBranchDefaults, getJwtConfig } from '../config/env.js';
 import { recordAuditLog as defaultRecordAuditLog } from './audit.service.js';
 import { assertStaffBranchAccess } from './branch.service.js';
+import { flagAssignedTokensReassignmentInTx } from './doctor.service.js';
+import { formatQueueDate } from '../utils/timezone.js';
 import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
   UnauthorizedError,
+  ValidationError,
 } from '../utils/errors.js';
 
 const BCRYPT_ROUNDS = 10;
@@ -24,6 +27,7 @@ export function mapSafeStaffUser(row) {
     fullName: row.full_name,
     email: row.email,
     role: row.role,
+    doctorProfileId: row.doctor_profile_id ?? null,
     departmentId: row.department_id ?? null,
     departmentCode: row.department_code ?? null,
     departmentName: row.department_name ?? null,
@@ -37,14 +41,18 @@ export function createAuthService({
   withTransaction = defaultWithTransaction,
   recordAuditLog = defaultRecordAuditLog,
   jwtConfigProvider = getJwtConfig,
+  nowProvider = () => new Date(),
+  defaultTimeZoneProvider = () => getBranchDefaults().defaultTimeZone,
 } = {}) {
   async function findUserByEmail(email) {
     const rows = await query(
       `SELECT u.id, u.branch_id, u.full_name, u.email, u.password_hash, u.role,
               u.department_id, u.is_active, u.token_version, u.created_at,
+              dp.id AS doctor_profile_id,
               d.code AS department_code, d.name AS department_name,
               b.is_active AS branch_is_active
          FROM staff_users u
+         LEFT JOIN doctor_profiles dp ON dp.staff_user_id = u.id
          LEFT JOIN departments d ON d.id = u.department_id
          LEFT JOIN branches b ON b.id = u.branch_id
         WHERE u.email = ?
@@ -58,9 +66,11 @@ export function createAuthService({
     const rows = await query(
       `SELECT u.id, u.branch_id, u.full_name, u.email, u.role,
               u.department_id, u.is_active, u.token_version, u.created_at,
+              dp.id AS doctor_profile_id,
               d.code AS department_code, d.name AS department_name,
               b.is_active AS branch_is_active
          FROM staff_users u
+         LEFT JOIN doctor_profiles dp ON dp.staff_user_id = u.id
          LEFT JOIN departments d ON d.id = u.department_id
          LEFT JOIN branches b ON b.id = u.branch_id
         WHERE u.id = ?
@@ -240,8 +250,10 @@ export function createAuthService({
       const rows = await query(
         `SELECT u.id, u.branch_id, u.full_name, u.email, u.role,
                 u.department_id, u.is_active, u.created_at,
+                dp.id AS doctor_profile_id,
                 d.code AS department_code, d.name AS department_name
            FROM staff_users u
+           LEFT JOIN doctor_profiles dp ON dp.staff_user_id = u.id
            LEFT JOIN departments d ON d.id = u.department_id
           WHERE u.branch_id = ?
           ORDER BY u.created_at DESC`,
@@ -256,12 +268,19 @@ export function createAuthService({
       password,
       role,
       departmentId = null,
+      specialization = null,
+      qualification = null,
+      roomNumber = null,
       branchId: requestedBranchId,
       actor,
       ipAddress = null,
     }) {
       const actorBranchId = actor?.branchId ?? 1;
       assertStaffBranchAccess(actorBranchId, requestedBranchId);
+
+      if (role === 'doctor' && (departmentId === null || departmentId === undefined)) {
+        throw new ValidationError('Department is required when creating a doctor account');
+      }
 
       const normalizedEmail = email.toLowerCase();
       const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
@@ -270,7 +289,7 @@ export function createAuthService({
         const createdId = await withTransaction(async (connection) => {
           if (departmentId !== null && departmentId !== undefined) {
             const [deptRows] = await connection.execute(
-              'SELECT id, branch_id FROM departments WHERE id = ? LIMIT 1',
+              'SELECT id, branch_id, is_active FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
               [departmentId]
             );
             if (deptRows.length === 0) {
@@ -280,6 +299,9 @@ export function createAuthService({
             if (Number(deptBranchId) !== Number(actorBranchId)) {
               throw new ForbiddenError('Assigned department belongs to another branch');
             }
+            if (deptRows[0].is_active === 0) {
+              throw new ConflictError('Cannot assign staff to an inactive department');
+            }
           }
 
           const [insertResult] = await connection.execute(
@@ -287,6 +309,25 @@ export function createAuthService({
              VALUES (?, ?, ?, ?, ?, ?)`,
             [actorBranchId, fullName, normalizedEmail, passwordHash, role, departmentId ?? null]
           );
+
+          let doctorProfileId = null;
+          if (role === 'doctor') {
+            const [docInsertResult] = await connection.execute(
+              `INSERT INTO doctor_profiles (
+                 staff_user_id, branch_id, department_id, specialization,
+                 qualification, room_number, availability_status, is_accepting_walk_ins, is_active
+               ) VALUES (?, ?, ?, ?, ?, ?, 'off_duty', 1, 1)`,
+              [
+                insertResult.insertId,
+                actorBranchId,
+                departmentId,
+                specialization ?? null,
+                qualification ?? null,
+                roomNumber ?? null,
+              ]
+            );
+            doctorProfileId = docInsertResult.insertId;
+          }
 
           await recordAuditLog(
             {
@@ -296,7 +337,11 @@ export function createAuthService({
               action: 'STAFF_USER_CREATED',
               entityType: 'staff_user',
               entityId: insertResult.insertId,
-              metadata: { role, departmentId: departmentId ?? null },
+              metadata: {
+                role,
+                departmentId: departmentId ?? null,
+                doctorProfileId,
+              },
               ipAddress,
             },
             connection
@@ -320,9 +365,17 @@ export function createAuthService({
         throw new ConflictError('Cannot deactivate your own account');
       }
 
+      const now = nowProvider();
+
       await withTransaction(async (connection) => {
+        const [branchRows] = await connection.execute(
+          'SELECT timezone FROM branches WHERE id = ? LIMIT 1',
+          [actorBranchId]
+        );
+        const timeZone = branchRows[0]?.timezone || defaultTimeZoneProvider();
+
         const [existingRows] = await connection.execute(
-          'SELECT id, branch_id, is_active FROM staff_users WHERE id = ? LIMIT 1 FOR UPDATE',
+          'SELECT id, branch_id, role, is_active FROM staff_users WHERE id = ? LIMIT 1 FOR UPDATE',
           [targetUserId]
         );
         if (existingRows.length === 0) {
@@ -331,10 +384,47 @@ export function createAuthService({
         const targetBranchId = existingRows[0].branch_id ?? 1;
         assertStaffBranchAccess(actorBranchId, targetBranchId);
 
+        let doctorProfileRow = null;
+        if (existingRows[0].role === 'doctor') {
+          const [dpRows] = await connection.execute(
+            'SELECT id FROM doctor_profiles WHERE staff_user_id = ? LIMIT 1 FOR UPDATE',
+            [targetUserId]
+          );
+          doctorProfileRow = dpRows[0] ?? null;
+        }
+
         await connection.execute(
           'UPDATE staff_users SET is_active = ?, token_version = token_version + 1 WHERE id = ?',
           [isActive ? 1 : 0, targetUserId]
         );
+
+        let flaggedTokensCount = 0;
+        if (doctorProfileRow) {
+          if (!isActive) {
+            await connection.execute(
+              `UPDATE doctor_profiles
+                  SET is_active = 0,
+                      availability_status = 'unavailable',
+                      availability_reason = 'Staff account deactivated',
+                      availability_updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?`,
+              [doctorProfileRow.id]
+            );
+            const queueDate = formatQueueDate(now, timeZone);
+            const flaggedIds = await flagAssignedTokensReassignmentInTx(connection, {
+              doctorProfileId: doctorProfileRow.id,
+              branchId: targetBranchId,
+              queueDate,
+              reason: 'Staff account deactivated',
+            });
+            flaggedTokensCount = flaggedIds.length;
+          } else {
+            await connection.execute(
+              'UPDATE doctor_profiles SET is_active = 1 WHERE id = ?',
+              [doctorProfileRow.id]
+            );
+          }
+        }
 
         await recordAuditLog(
           {
@@ -344,7 +434,11 @@ export function createAuthService({
             action: 'STAFF_USER_STATUS_UPDATED',
             entityType: 'staff_user',
             entityId: targetUserId,
-            metadata: { isActive },
+            metadata: {
+              isActive,
+              doctorProfileId: doctorProfileRow?.id ?? null,
+              flaggedTokensCount,
+            },
             ipAddress,
           },
           connection

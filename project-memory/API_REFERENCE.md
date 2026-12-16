@@ -44,8 +44,8 @@
 
 ### `POST /api/staff`
 - **Auth:** `authenticate` + `authorize('admin')`
-- **Request Body:** `{ fullName, email, password, role, departmentId? }`
-- **Response (`201 Created`):** `{ user }`
+- **Request Body:** `{ fullName, email, password, role, departmentId? (required for doctor), specialization?, qualification?, roomNumber? }`
+- **Response (`201 Created`):** `{ user }` (creates linked `doctor_profiles` row atomically when `role = 'doctor'`)
 
 ### `PATCH /api/staff/:id/status`
 - **Auth:** `authenticate` + `authorize('admin')`
@@ -71,14 +71,43 @@
 - **Auth:** `authenticate` + `authorize('admin')` (branch-scoped)
 - **Response (`200 OK`):** `{ departments: [...] }` (active + inactive)
 
+### `GET /api/departments/:id/doctors`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (branch-scoped)
+- **Response (`200 OK`):** `{ doctors: [...] }` (canonical `id = doctor_profiles.id`, `staffUserId = staff_users.id`)
+
+### `GET /api/doctors`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (branch-scoped)
+- **Query:** `branchId?`, `departmentId?`, `availabilityStatus?`, `includeInactive?` (`admin` only)
+- **Response (`200 OK`):** `{ doctors: [...] }`
+- **Files:** `server/src/routes/doctor.routes.js`, `server/src/controllers/doctor.controller.js`, `server/src/services/doctor.service.js`, `server/src/validators/doctor.validator.js`
+
+### `GET /api/doctors/:id`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (branch-scoped)
+- **Response (`200 OK`):** `{ doctor }`
+
+### `PATCH /api/doctors/me/availability`
+- **Auth:** `authenticate` + `authorize('doctor')` (uses resolved `doctor_profiles.id`)
+- **Request Body:** `{ availabilityStatus, reason?, isAcceptingWalkIns? }`
+- **Response (`200 OK`):** `{ doctor, flaggedTokensCount }` (unavailability/off-duty preserves `assigned_doctor_id` and flags tokens with `reassignment_required = 1`)
+
+### `PATCH /api/doctors/:id/availability`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (`doctor` limited to own `doctor_profiles.id`)
+- **Request Body:** `{ availabilityStatus, reason?, isAcceptingWalkIns? }`
+- **Response (`200 OK`):** `{ doctor, flaggedTokensCount }`
+
+### `PATCH /api/doctors/:id`
+- **Auth:** `authenticate` + `authorize('admin')` (branch-scoped)
+- **Request Body:** `{ departmentId?, specialization?, qualification?, roomNumber?, isAcceptingWalkIns?, isActive? }`
+- **Response (`200 OK`):** `{ doctor }` (soft deactivation invalidates JWTs and preserves historical `doctor_profiles` & token links)
+
 ### `POST /api/departments`
 - **Auth:** `authenticate` + `authorize('admin')` (branch-scoped)
-- **Request Body:** `{ branchId?, code, name }`
+- **Request Body:** `{ branchId?, code, name, assignmentMode? }` (`single_doctor` default | `multi_doctor`)
 - **Response (`201 Created`):** `{ department }`
 
 ### `PATCH /api/departments/:id`
 - **Auth:** `authenticate` + `authorize('admin')` (branch-scoped)
-- **Request Body:** `{ name?, isActive? }`
+- **Request Body:** `{ name?, isActive?, assignmentMode? }`
 - **Response (`200 OK`):** `{ department }`
 
 ### `GET /api/queues/public`

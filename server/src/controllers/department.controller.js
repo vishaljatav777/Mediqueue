@@ -1,4 +1,4 @@
-export function createDepartmentController(service) {
+export function createDepartmentController(service, doctorService = null) {
   return {
     async listPublic(req, res, next) {
       try {
@@ -25,12 +25,25 @@ export function createDepartmentController(service) {
       }
     },
 
+    async listDoctors(req, res, next) {
+      try {
+        const doctors = await doctorService.listDoctors({
+          departmentId: req.params.id,
+          actor: req.user,
+        });
+        res.json({ doctors });
+      } catch (error) {
+        next(error);
+      }
+    },
+
     async create(req, res, next) {
       try {
         const department = await service.createDepartment({
           branchId: req.body.branchId,
           code: req.body.code,
           name: req.body.name,
+          assignmentMode: req.body.assignmentMode,
           actor: req.user,
           ipAddress: req.ip,
         });
@@ -46,6 +59,7 @@ export function createDepartmentController(service) {
           id: req.params.id,
           name: req.body.name,
           isActive: req.body.isActive,
+          assignmentMode: req.body.assignmentMode,
           actor: req.user,
           ipAddress: req.ip,
         });
