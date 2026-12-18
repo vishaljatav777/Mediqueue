@@ -109,3 +109,65 @@ test('POST /api/tokens/call-next and PATCH /api/tokens/:id/status enforce staff 
   assert.equal(patchRes.status, 200);
   assert.equal(patchRes.body.token.status, 'in_consultation');
 });
+
+test('PATCH /api/tokens/:id/status rejects assignedDoctorId bypass and reassignment routes enforce RBAC and validation', async () => {
+  let reassignPayload = null;
+  const app = createApp({
+    findStaffAuthState: async (id) => AUTH_USERS[id] ?? null,
+    tokenService: {
+      reassignToken: async (input) => {
+        reassignPayload = input;
+        return {
+          token: { id: input.tokenId, status: 'waiting', assignedDoctorId: input.toDoctorId },
+          reassignment: { id: 11, tokenId: input.tokenId, toDoctorId: input.toDoctorId, reason: input.reason },
+        };
+      },
+      listTokenReassignments: async ({ tokenId }) => [
+        { id: 11, tokenId, fromDoctorId: 4, toDoctorId: 5, reason: 'Doctor unavailable' },
+      ],
+    },
+  });
+
+  // assignedDoctorId on status endpoint must be rejected by Zod (.strict() / forbidden schema) with 400
+  const bypassRes = await request(app)
+    .patch('/api/tokens/3/status')
+    .set('Authorization', `Bearer ${signToken('receptionist', 2, null)}`)
+    .send({ status: 'waiting', assignedDoctorId: 5 });
+  assert.equal(bypassRes.status, 400);
+  assert.equal(bypassRes.body.error.code, 'VALIDATION_ERROR');
+
+  // Doctor receives 403 on PATCH /api/tokens/:id/reassign
+  const docReassignRes = await request(app)
+    .patch('/api/tokens/3/reassign')
+    .set('Authorization', `Bearer ${signToken('doctor', 4, 1)}`)
+    .send({ toDoctorId: 5, reason: 'Doctor is unavailable' });
+  assert.equal(docReassignRes.status, 403);
+
+  // Short/missing reason fails Zod validation
+  const invalidReasonRes = await request(app)
+    .patch('/api/tokens/3/reassign')
+    .set('Authorization', `Bearer ${signToken('receptionist', 2, null)}`)
+    .send({ toDoctorId: 5, reason: 'ok' });
+  assert.equal(invalidReasonRes.status, 400);
+  assert.equal(invalidReasonRes.body.error.code, 'VALIDATION_ERROR');
+
+  // Receptionist reassignment succeeds
+  const validReassignRes = await request(app)
+    .patch('/api/tokens/3/reassign')
+    .set('Authorization', `Bearer ${signToken('receptionist', 2, null)}`)
+    .send({ toDoctorId: 5, reason: 'Primary doctor is off duty' });
+  assert.equal(validReassignRes.status, 200);
+  assert.equal(reassignPayload.tokenId, 3);
+  assert.equal(reassignPayload.toDoctorId, 5);
+  assert.equal(validReassignRes.body.reassignment.id, 11);
+
+  // Ledger history requires auth and allows receptionist/doctor/admin
+  const unauthHistoryRes = await request(app).get('/api/tokens/3/reassignments');
+  assert.equal(unauthHistoryRes.status, 401);
+
+  const authHistoryRes = await request(app)
+    .get('/api/tokens/3/reassignments')
+    .set('Authorization', `Bearer ${signToken('receptionist', 2, null)}`);
+  assert.equal(authHistoryRes.status, 200);
+  assert.equal(authHistoryRes.body.reassignments.length, 1);
+});

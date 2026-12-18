@@ -180,8 +180,10 @@ test('003_workstream2_auth.sql preserves existing users and rejects legacy JWTs 
 
 test('deactivation, logout-all, password change/reset, and admin revocation invalidate JWTs immediately in MySQL', async () => {
   // Bring isolated DB up to current app schema after 003 migration verification above
-  const sql004 = await fs.readFile(path.join(migrationsDir, '004_workstream3_doctors.sql'), 'utf8');
-  await adminConn.query(sql004);
+  for (const file of ['004_workstream3_doctors.sql', '005_workstream3_assignment.sql']) {
+    const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
+    await adminConn.query(sql);
+  }
 
   const adminLogin = await request(app)
     .post('/api/auth/login')

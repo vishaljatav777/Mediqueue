@@ -22,13 +22,13 @@
 - **Logging & Errors:** `server/src/utils/logger.js` outputs structured JSON and recursively redacts PII/secret keys (`patient_phone`, `phone`, `password`, `authorization`, `jwt`, `secret`).
 
 ## Database Architecture
-- **Engine & Driver:** MySQL 8.0 via `mysql2/promise` (`server/src/config/db.js`). Live DB `mediqueue` is currently at migration `003`.
-- **Query & Transaction Pattern:** Parameterized queries (`query()`) and explicit transaction wrapper (`withTransaction()` with bounded `ER_LOCK_DEADLOCK` retries). Token issuance locks `departments` (`FOR UPDATE OF d`) before `queue_counters`.
-- **Migrations:** Partial-safe SQL migrations (`001_initial_schema.sql`, `002_stabilization.sql`, `003_workstream2_auth.sql`) applied via `server/src/db/migrate.js` tracking `schema_migrations`.
+- **Engine & Driver:** MySQL 8.0 via `mysql2/promise` (`server/src/config/db.js`). Live DB `mediqueue` is currently at migration `004`; `005_workstream3_assignment.sql` is authored and verified in isolated MySQL.
+- **Query & Transaction Pattern:** Parameterized queries (`query()`) and explicit transaction wrapper (`withTransaction()` with bounded `ER_LOCK_DEADLOCK` retries). Canonical lock order across services: `branches` -> `departments` (`FOR UPDATE OF d`) -> `doctor_profiles` (sorted ascending ID) -> `queue_counters` -> `tokens` (`ORDER BY id ASC FOR UPDATE`) -> `token_reassignments` -> `audit_logs`.
+- **Migrations:** Partial-safe SQL migrations (`001`–`005`) applied via `server/src/db/migrate.js` tracking `schema_migrations`.
 
 ## Socket.IO Architecture
-- `server/src/socket/index.js` manages `queue:all` and `department:<id>` rooms with deduplicated multi-room emits (`emitPublicQueueUpdate`); branch-aware room isolation and `queue:unsubscribe` cleanup are planned in a later stabilization workstream.
-- `server/src/socket/sanitizer.js` enforces an explicit allowlist (`sanitizePublicToken`, `sanitizePublicQueuePayload`) so `patient_phone`, `patient_name`, `notes`, and unapproved fields are never emitted on public channels.
+- `server/src/socket/index.js` keeps public rooms (`queue:all`, `department:<id>`) and adds the authenticated `/staff` namespace (`createSocketAuthMiddleware` validating JWT signature, `tv`, `isActive`, and `branchIsActive` against MySQL and joining `staff:branch:<branchId>` rooms for `staff:reassignment_required` alerts).
+- `server/src/socket/sanitizer.js` enforces an explicit allowlist (`sanitizePublicToken`, `sanitizePublicQueuePayload`) exposing `reassignmentRequired` boolean only — never `patient_phone`, `patient_name`, `notes`, `preferredDoctorId`, or `reassignment_reason`.
 
 ## Data Flow
 `Client -> Express Route (Zod Validation + JWT/RBAC) -> Controller -> Service (withTransaction) -> MySQL -> emitPublicQueueUpdate (Allowlist Sanitized)`

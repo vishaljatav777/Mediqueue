@@ -131,7 +131,7 @@ test('002_stabilization.sql preserves all pre-existing records in Branch 1 and e
 
 test('multi-branch token uniqueness, branch isolation, local midnight reset, and concurrency work on real MySQL', async () => {
   // Bring isolated DB up to current app schema after 002 migration verification above
-  for (const file of ['003_workstream2_auth.sql', '004_workstream3_doctors.sql']) {
+  for (const file of ['003_workstream2_auth.sql', '004_workstream3_doctors.sql', '005_workstream3_assignment.sql']) {
     const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
     await adminConn.query(sql);
   }

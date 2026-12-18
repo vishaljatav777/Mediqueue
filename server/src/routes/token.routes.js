@@ -7,6 +7,8 @@ import {
   issueTokenSchema,
   listStaffTokensSchema,
   publicQueuesQuerySchema,
+  reassignTokenSchema,
+  tokenIdParamSchema,
   trackTokenQuerySchema,
   updateTokenStatusSchema,
 } from '../validators/token.validator.js';
@@ -67,6 +69,22 @@ export function createTokenRouter({
     authorize('admin', 'receptionist', 'doctor'),
     validate(updateTokenStatusSchema),
     controller.updateTokenStatus
+  );
+
+  router.patch(
+    '/:id/reassign',
+    authenticateMiddleware,
+    authorize('admin', 'receptionist'),
+    validate(reassignTokenSchema),
+    controller.reassignToken
+  );
+
+  router.get(
+    '/:id/reassignments',
+    authenticateMiddleware,
+    authorize('admin', 'receptionist', 'doctor'),
+    validate(tokenIdParamSchema),
+    controller.listTokenReassignments
   );
 
   return router;

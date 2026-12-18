@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import jwt from 'jsonwebtoken';
 import { sanitizePublicQueuePayload, sanitizePublicToken } from '../src/socket/sanitizer.js';
+import { createSocketAuthMiddleware } from '../src/socket/index.js';
 import { redactPii } from '../src/utils/logger.js';
+
+const SOCKET_TEST_SECRET = 'mediqueue-socket-test-secret-at-least-32-chars';
 
 test('sanitizePublicToken strips patient phone numbers and internal notes', () => {
   const rawToken = {
@@ -61,4 +65,108 @@ test('redactPii masks sensitive keys recursively', () => {
   assert.equal(redacted.patient_phone, '[REDACTED]');
   assert.equal(redacted.nested.password, '[REDACTED]');
   assert.equal(redacted.nested.authorization, '[REDACTED]');
+});
+
+test('sanitizePublicToken exposes only reassignmentRequired boolean and hides internal reasons or preferences', () => {
+  const sanitized = sanitizePublicToken({
+    id: 50,
+    department_id: 2,
+    token_number: 'CARD-004',
+    sequence_number: 4,
+    priority: 'normal',
+    status: 'waiting',
+    assigned_doctor_id: 10,
+    preferred_doctor_id: 9,
+    reassignment_required: 1,
+    reassignment_reason: 'Doctor called into emergency OT',
+    patient_name: 'Private Name',
+    patient_phone: '9876543210',
+    notes: 'Private clinical note',
+  });
+
+  assert.equal(sanitized.reassignmentRequired, true);
+  assert.equal('reassignment_reason' in sanitized, false);
+  assert.equal('reassignmentReason' in sanitized, false);
+  assert.equal('preferred_doctor_id' in sanitized, false);
+  assert.equal('preferredDoctorId' in sanitized, false);
+  assert.equal('patient_phone' in sanitized, false);
+  assert.equal('patient_name' in sanitized, false);
+  assert.equal('notes' in sanitized, false);
+});
+
+test('createSocketAuthMiddleware enforces DB token_version, active staff, and active branch on /staff sockets', async () => {
+  const staffState = {
+    id: 2,
+    branchId: 1,
+    role: 'receptionist',
+    departmentId: null,
+    email: 'recep@mediqueue.local',
+    fullName: 'Front Desk',
+    isActive: true,
+    tokenVersion: 3,
+    branchIsActive: true,
+  };
+
+  const middleware = createSocketAuthMiddleware({
+    findStaffAuthState: async () => ({ ...staffState }),
+    jwtConfigProvider: () => ({ secret: SOCKET_TEST_SECRET }),
+  });
+
+  const validJwt = jwt.sign({ sub: 2, tv: 3, branchId: 1, role: 'receptionist' }, SOCKET_TEST_SECRET);
+  const staleJwt = jwt.sign({ sub: 2, tv: 2, branchId: 1, role: 'receptionist' }, SOCKET_TEST_SECRET);
+  const legacyJwt = jwt.sign({ sub: 2, branchId: 1, role: 'receptionist' }, SOCKET_TEST_SECRET);
+
+  // Missing token rejected
+  await new Promise((resolve) => {
+    middleware({ handshake: {}, data: {} }, (err) => {
+      assert.match(err.message, /UNAUTHORIZED/);
+      resolve();
+    });
+  });
+
+  // Legacy token without tv rejected
+  await new Promise((resolve) => {
+    middleware({ handshake: { auth: { token: legacyJwt } }, data: {} }, (err) => {
+      assert.match(err.message, /UNAUTHORIZED/);
+      resolve();
+    });
+  });
+
+  // Stale tv rejected
+  await new Promise((resolve) => {
+    middleware({ handshake: { auth: { token: staleJwt } }, data: {} }, (err) => {
+      assert.match(err.message, /revoked/i);
+      resolve();
+    });
+  });
+
+  // Valid token accepted and hydrates socket.data.user
+  const goodSocket = { handshake: { auth: { token: validJwt } }, data: {} };
+  await new Promise((resolve) => {
+    middleware(goodSocket, (err) => {
+      assert.equal(err, undefined);
+      assert.equal(goodSocket.data.user.id, 2);
+      assert.equal(goodSocket.data.user.branchId, 1);
+      resolve();
+    });
+  });
+
+  // Deactivated staff rejected
+  staffState.isActive = false;
+  await new Promise((resolve) => {
+    middleware({ handshake: { headers: { authorization: `Bearer ${validJwt}` } }, data: {} }, (err) => {
+      assert.match(err.message, /FORBIDDEN: Staff account is deactivated/);
+      resolve();
+    });
+  });
+
+  // Deactivated branch rejected
+  staffState.isActive = true;
+  staffState.branchIsActive = false;
+  await new Promise((resolve) => {
+    middleware({ handshake: { auth: { token: validJwt } }, data: {} }, (err) => {
+      assert.match(err.message, /FORBIDDEN: Hospital branch is inactive/);
+      resolve();
+    });
+  });
 });

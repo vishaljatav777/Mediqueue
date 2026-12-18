@@ -5,7 +5,11 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { createAuthService } from '../src/services/auth.service.js';
 import { createDepartmentService } from '../src/services/department.service.js';
-import { createDoctorService, isDoctorEligibleForAssignment } from '../src/services/doctor.service.js';
+import {
+  createDoctorService,
+  isDoctorAvailableForAutoAssignment,
+  isDoctorEligibleForWalkInAutoAssignment,
+} from '../src/services/doctor.service.js';
 import { ConflictError, ForbiddenError, ValidationError } from '../src/utils/errors.js';
 
 const TEST_SECRET = 'mediqueue-test-secret-minimum-32-characters-long';
@@ -174,8 +178,10 @@ test('updateStaffActiveStatus soft-deactivates doctor profile and flags tokens w
   assert.equal(audits[0].metadata.flaggedTokensCount, 2);
 });
 
-test('updateDoctorAvailability enforces ownership, single_doctor cap, and non-silent unavailability flagging', async () => {
+test('updateDoctorAvailability enforces ownership, single_doctor cap, non-silent unavailability flagging, and post-commit alerts', async () => {
   const queries = [];
+  const staffAlerts = [];
+  const publicEmits = [];
   let assignmentMode = 'single_doctor';
   let otherActiveDoctorExists = false;
 
@@ -195,6 +201,44 @@ test('updateDoctorAvailability enforces ownership, single_doctor cap, and non-si
             staff_is_active: 1,
             full_name: 'Dr. Rao',
             branch_is_active: 1,
+          },
+        ];
+      }
+      if (sql.includes('FROM tokens t')) {
+        return [
+          {
+            id: 501,
+            branch_id: 1,
+            department_id: 1,
+            department_code: 'GEN',
+            department_name: 'General Medicine',
+            queue_date: '2026-12-16',
+            sequence_number: 1,
+            token_number: 'GEN-001',
+            priority: 'normal',
+            status: 'waiting',
+            assigned_doctor_id: 42,
+            reassignment_required: 1,
+            reassignment_reason: 'Emergency leave',
+            patient_phone: '9876543210',
+            created_at: '2026-12-16T06:00:00.000Z',
+          },
+          {
+            id: 502,
+            branch_id: 1,
+            department_id: 1,
+            department_code: 'GEN',
+            department_name: 'General Medicine',
+            queue_date: '2026-12-16',
+            sequence_number: 2,
+            token_number: 'GEN-002',
+            priority: 'normal',
+            status: 'waiting',
+            assigned_doctor_id: 42,
+            reassignment_required: 1,
+            reassignment_reason: 'Emergency leave',
+            patient_phone: '9876543211',
+            created_at: '2026-12-16T06:00:00.000Z',
           },
         ];
       }
@@ -240,6 +284,8 @@ test('updateDoctorAvailability enforces ownership, single_doctor cap, and non-si
         },
       }),
     recordAuditLog: async () => 1,
+    emitPublicQueueUpdate: (eventName, payload) => publicEmits.push({ eventName, payload }),
+    emitStaffBranchAlert: (eventName, payload) => staffAlerts.push({ eventName, payload }),
     nowProvider: () => new Date('2026-12-16T06:00:00.000Z'),
   });
 
@@ -254,13 +300,22 @@ test('updateDoctorAvailability enforces ownership, single_doctor cap, and non-si
     ForbiddenError
   );
 
-  // Single-doctor department blocks 2nd concurrent available doctor (otherAvailableDocs check)
+  // Single-doctor department blocks 2nd concurrent available or busy doctor while another attending doctor is busy/available
   otherActiveDoctorExists = true;
   await assert.rejects(
     () =>
       service.updateDoctorAvailability({
         targetDoctorProfileId: 42,
         availabilityStatus: 'available',
+        actor: { id: 15, branchId: 1, role: 'doctor' },
+      }),
+    ConflictError
+  );
+  await assert.rejects(
+    () =>
+      service.updateDoctorAvailability({
+        targetDoctorProfileId: 42,
+        availabilityStatus: 'busy',
         actor: { id: 15, branchId: 1, role: 'doctor' },
       }),
     ConflictError
@@ -280,6 +335,12 @@ test('updateDoctorAvailability enforces ownership, single_doctor cap, and non-si
   assert.ok(flagUpdate);
   assert.equal(flagUpdate.sql.includes('assigned_doctor_id ='), false);
   assert.ok(flagUpdate.sql.includes('reassignment_required = 1'));
+  assert.equal(publicEmits.length, 2);
+  assert.equal(publicEmits[0].eventName, 'queue:token_updated');
+  assert.equal(staffAlerts.length, 1);
+  assert.equal(staffAlerts[0].eventName, 'staff:reassignment_required');
+  assert.equal(staffAlerts[0].payload.flaggedTokensCount, 2);
+  assert.equal(staffAlerts[0].payload.doctorProfileId, 42);
 });
 
 test('departmentService blocks switching multi_doctor to single_doctor with multiple active doctors', async () => {
@@ -380,9 +441,10 @@ test('doctor and department/doctor HTTP routes enforce RBAC and validation', asy
   assert.equal(badDoctorStaffRes.body.error.code, 'VALIDATION_ERROR');
 });
 
-test('isDoctorEligibleForAssignment enforces explicit operational availability policy', () => {
+test('isDoctorAvailableForAutoAssignment separates operational availability from walk-in acceptance and excludes busy', () => {
+  // Operationally available: active + available, even if walk-ins are disabled
   assert.equal(
-    isDoctorEligibleForAssignment({
+    isDoctorAvailableForAutoAssignment({
       isActive: true,
       staffIsActive: true,
       availabilityStatus: 'available',
@@ -390,11 +452,49 @@ test('isDoctorEligibleForAssignment enforces explicit operational availability p
     }),
     true
   );
+  assert.equal(
+    isDoctorAvailableForAutoAssignment({
+      isActive: true,
+      staffIsActive: true,
+      availabilityStatus: 'available',
+      isAcceptingWalkIns: false,
+    }),
+    true
+  );
 
-  // Busy must never be treated as available for additional assignments merely because active
+  // Walk-in gate strictly requires isAcceptingWalkIns === true in addition to operational availability
+  assert.equal(
+    isDoctorEligibleForWalkInAutoAssignment({
+      isActive: true,
+      staffIsActive: true,
+      availabilityStatus: 'available',
+      isAcceptingWalkIns: true,
+    }),
+    true
+  );
+  assert.equal(
+    isDoctorEligibleForWalkInAutoAssignment({
+      isActive: true,
+      staffIsActive: true,
+      availabilityStatus: 'available',
+      isAcceptingWalkIns: false,
+    }),
+    false
+  );
+
+  // Busy, on_break, off_duty, and unavailable are ineligible for automatic assignment
   for (const status of ['busy', 'on_break', 'off_duty', 'unavailable']) {
     assert.equal(
-      isDoctorEligibleForAssignment({
+      isDoctorAvailableForAutoAssignment({
+        isActive: true,
+        staffIsActive: true,
+        availabilityStatus: status,
+        isAcceptingWalkIns: true,
+      }),
+      false
+    );
+    assert.equal(
+      isDoctorEligibleForWalkInAutoAssignment({
         isActive: true,
         staffIsActive: true,
         availabilityStatus: status,
@@ -405,16 +505,7 @@ test('isDoctorEligibleForAssignment enforces explicit operational availability p
   }
 
   assert.equal(
-    isDoctorEligibleForAssignment({
-      isActive: true,
-      staffIsActive: true,
-      availabilityStatus: 'available',
-      isAcceptingWalkIns: false,
-    }),
-    false
-  );
-  assert.equal(
-    isDoctorEligibleForAssignment({
+    isDoctorAvailableForAutoAssignment({
       isActive: false,
       staffIsActive: true,
       availabilityStatus: 'available',

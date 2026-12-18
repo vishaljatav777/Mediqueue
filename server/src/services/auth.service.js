@@ -4,7 +4,16 @@ import { query as defaultQuery, withTransaction as defaultWithTransaction } from
 import { getBranchDefaults, getJwtConfig } from '../config/env.js';
 import { recordAuditLog as defaultRecordAuditLog } from './audit.service.js';
 import { assertStaffBranchAccess } from './branch.service.js';
-import { flagAssignedTokensReassignmentInTx } from './doctor.service.js';
+import {
+  ACTIVE_ATTENDING_AVAILABILITY_STATUSES,
+  assertSingleDoctorAttendingConstraintInTx,
+  flagAssignedTokensReassignmentInTx,
+  notifyReassignmentRequiredPostCommit,
+} from './doctor.service.js';
+import {
+  emitPublicQueueUpdate as defaultEmitPublicQueueUpdate,
+  emitStaffBranchAlert as defaultEmitStaffBranchAlert,
+} from '../socket/index.js';
 import { formatQueueDate } from '../utils/timezone.js';
 import {
   ConflictError,
@@ -40,6 +49,8 @@ export function createAuthService({
   query = defaultQuery,
   withTransaction = defaultWithTransaction,
   recordAuditLog = defaultRecordAuditLog,
+  emitPublicQueueUpdate = defaultEmitPublicQueueUpdate,
+  emitStaffBranchAlert = defaultEmitStaffBranchAlert,
   jwtConfigProvider = getJwtConfig,
   nowProvider = () => new Date(),
   defaultTimeZoneProvider = () => getBranchDefaults().defaultTimeZone,
@@ -271,6 +282,7 @@ export function createAuthService({
       specialization = null,
       qualification = null,
       roomNumber = null,
+      initialAvailabilityStatus = 'off_duty',
       branchId: requestedBranchId,
       actor,
       ipAddress = null,
@@ -287,9 +299,10 @@ export function createAuthService({
 
       try {
         const createdId = await withTransaction(async (connection) => {
+          let lockedDeptForConstraint = null;
           if (departmentId !== null && departmentId !== undefined) {
             const [deptRows] = await connection.execute(
-              'SELECT id, branch_id, is_active FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
+              'SELECT id, branch_id, is_active, assignment_mode FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
               [departmentId]
             );
             if (deptRows.length === 0) {
@@ -302,6 +315,7 @@ export function createAuthService({
             if (deptRows[0].is_active === 0) {
               throw new ConflictError('Cannot assign staff to an inactive department');
             }
+            lockedDeptForConstraint = deptRows[0];
           }
 
           const [insertResult] = await connection.execute(
@@ -312,11 +326,19 @@ export function createAuthService({
 
           let doctorProfileId = null;
           if (role === 'doctor') {
+            if (ACTIVE_ATTENDING_AVAILABILITY_STATUSES.has(initialAvailabilityStatus)) {
+              await assertSingleDoctorAttendingConstraintInTx(connection, {
+                branchId: actorBranchId,
+                departmentId,
+                departmentRow: lockedDeptForConstraint,
+              });
+            }
+
             const [docInsertResult] = await connection.execute(
               `INSERT INTO doctor_profiles (
                  staff_user_id, branch_id, department_id, specialization,
                  qualification, room_number, availability_status, is_accepting_walk_ins, is_active
-               ) VALUES (?, ?, ?, ?, ?, ?, 'off_duty', 1, 1)`,
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`,
               [
                 insertResult.insertId,
                 actorBranchId,
@@ -324,6 +346,7 @@ export function createAuthService({
                 specialization ?? null,
                 qualification ?? null,
                 roomNumber ?? null,
+                initialAvailabilityStatus,
               ]
             );
             doctorProfileId = docInsertResult.insertId;
@@ -367,30 +390,57 @@ export function createAuthService({
 
       const now = nowProvider();
 
-      await withTransaction(async (connection) => {
+      const deactivationMeta = await withTransaction(async (connection) => {
+        // Canonical lock order: branches -> departments -> staff_users -> doctor_profiles -> tokens
         const [branchRows] = await connection.execute(
           'SELECT timezone FROM branches WHERE id = ? LIMIT 1',
           [actorBranchId]
         );
         const timeZone = branchRows[0]?.timezone || defaultTimeZoneProvider();
 
+        const [metaRows] = await connection.execute(
+          'SELECT id, department_id FROM staff_users WHERE id = ? LIMIT 1',
+          [targetUserId]
+        );
+        if (metaRows.length === 0) {
+          throw new NotFoundError('Staff account not found');
+        }
+        let lockedDeptRow = null;
+        if (metaRows[0].department_id) {
+          const [deptRows] = await connection.execute(
+            'SELECT id, branch_id, is_active, assignment_mode FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
+            [metaRows[0].department_id]
+          );
+          lockedDeptRow = deptRows[0] ?? null;
+        }
+
         const [existingRows] = await connection.execute(
           'SELECT id, branch_id, role, is_active FROM staff_users WHERE id = ? LIMIT 1 FOR UPDATE',
           [targetUserId]
         );
-        if (existingRows.length === 0) {
-          throw new NotFoundError('Staff account not found');
-        }
         const targetBranchId = existingRows[0].branch_id ?? 1;
         assertStaffBranchAccess(actorBranchId, targetBranchId);
 
         let doctorProfileRow = null;
         if (existingRows[0].role === 'doctor') {
           const [dpRows] = await connection.execute(
-            'SELECT id FROM doctor_profiles WHERE staff_user_id = ? LIMIT 1 FOR UPDATE',
+            'SELECT id, department_id, availability_status, is_active FROM doctor_profiles WHERE staff_user_id = ? LIMIT 1 FOR UPDATE',
             [targetUserId]
           );
           doctorProfileRow = dpRows[0] ?? null;
+
+          if (
+            isActive &&
+            doctorProfileRow &&
+            ACTIVE_ATTENDING_AVAILABILITY_STATUSES.has(doctorProfileRow.availability_status)
+          ) {
+            await assertSingleDoctorAttendingConstraintInTx(connection, {
+              branchId: targetBranchId,
+              departmentId: doctorProfileRow.department_id,
+              excludeDoctorProfileId: doctorProfileRow.id,
+              departmentRow: lockedDeptRow,
+            });
+          }
         }
 
         await connection.execute(
@@ -398,7 +448,7 @@ export function createAuthService({
           [isActive ? 1 : 0, targetUserId]
         );
 
-        let flaggedTokensCount = 0;
+        let flaggedTokenIds = [];
         if (doctorProfileRow) {
           if (!isActive) {
             await connection.execute(
@@ -411,13 +461,12 @@ export function createAuthService({
               [doctorProfileRow.id]
             );
             const queueDate = formatQueueDate(now, timeZone);
-            const flaggedIds = await flagAssignedTokensReassignmentInTx(connection, {
+            flaggedTokenIds = await flagAssignedTokensReassignmentInTx(connection, {
               doctorProfileId: doctorProfileRow.id,
               branchId: targetBranchId,
               queueDate,
               reason: 'Staff account deactivated',
             });
-            flaggedTokensCount = flaggedIds.length;
           } else {
             await connection.execute(
               'UPDATE doctor_profiles SET is_active = 1 WHERE id = ?',
@@ -437,13 +486,32 @@ export function createAuthService({
             metadata: {
               isActive,
               doctorProfileId: doctorProfileRow?.id ?? null,
-              flaggedTokensCount,
+              flaggedTokensCount: flaggedTokenIds.length,
             },
             ipAddress,
           },
           connection
         );
+
+        return {
+          flaggedTokenIds,
+          branchId: targetBranchId,
+          departmentId: doctorProfileRow?.department_id ?? null,
+          doctorProfileId: doctorProfileRow?.id ?? null,
+        };
       });
+
+      if (deactivationMeta.doctorProfileId) {
+        await notifyReassignmentRequiredPostCommit({
+          query,
+          flaggedTokenIds: deactivationMeta.flaggedTokenIds,
+          branchId: deactivationMeta.branchId,
+          departmentId: deactivationMeta.departmentId,
+          doctorProfileId: deactivationMeta.doctorProfileId,
+          emitPublicQueueUpdate,
+          emitStaffBranchAlert,
+        });
+      }
 
       return mapSafeStaffUser(await findUserById(targetUserId));
     },

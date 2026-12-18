@@ -2,6 +2,10 @@ import { query as defaultQuery, withTransaction as defaultWithTransaction } from
 import { getBranchDefaults } from '../config/env.js';
 import { recordAuditLog as defaultRecordAuditLog } from './audit.service.js';
 import { assertStaffBranchAccess } from './branch.service.js';
+import {
+  emitPublicQueueUpdate as defaultEmitPublicQueueUpdate,
+  emitStaffBranchAlert as defaultEmitStaffBranchAlert,
+} from '../socket/index.js';
 import { formatQueueDate } from '../utils/timezone.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../utils/errors.js';
 
@@ -14,6 +18,7 @@ export const ALLOWED_AVAILABILITY_STATUSES = Object.freeze([
 ]);
 
 export const ELIGIBLE_ASSIGNMENT_AVAILABILITY_STATUS = 'available';
+export const ACTIVE_ATTENDING_AVAILABILITY_STATUSES = Object.freeze(new Set(['available', 'busy']));
 export const INELIGIBLE_ASSIGNMENT_AVAILABILITY_STATUSES = Object.freeze([
   'busy',
   'on_break',
@@ -23,12 +28,12 @@ export const INELIGIBLE_ASSIGNMENT_AVAILABILITY_STATUSES = Object.freeze([
 export const UNAVAILABLE_FLAG_STATUSES = Object.freeze(new Set(['unavailable', 'off_duty']));
 
 /**
- * Unified operational doctor assignment eligibility rule (zero clinical priority):
- * Only active doctors with active staff status, availability_status === 'available',
- * and accepting walk-ins are eligible for automatic/new assignments. Doctors marked
- * 'busy', 'on_break', 'off_duty', or 'unavailable' are excluded.
+ * Operational availability for new automatic assignments (zero clinical triage):
+ * Strictly active doctor/staff account with availability_status === 'available'.
+ * Walk-in acceptance (is_accepting_walk_ins) is tracked separately so disabling
+ * walk-ins does not alter operational availability for other booking types.
  */
-export function isDoctorEligibleForAssignment(doctor) {
+export function isDoctorAvailableForAutoAssignment(doctor) {
   if (!doctor) {
     return false;
   }
@@ -40,17 +45,82 @@ export function isDoctorEligibleForAssignment(doctor) {
         ? Boolean(doctor.staff_is_active)
         : isActive;
   const availabilityStatus = doctor.availabilityStatus ?? doctor.availability_status;
+
+  return (
+    isActive &&
+    staffIsActive &&
+    availabilityStatus === ELIGIBLE_ASSIGNMENT_AVAILABILITY_STATUS
+  );
+}
+
+/**
+ * Walk-in-specific automatic assignment eligibility:
+ * Requires general operational availability plus is_accepting_walk_ins === true.
+ */
+export function isDoctorEligibleForWalkInAutoAssignment(doctor) {
+  if (!isDoctorAvailableForAutoAssignment(doctor)) {
+    return false;
+  }
   const isAcceptingWalkIns =
     doctor.isAcceptingWalkIns !== undefined
       ? Boolean(doctor.isAcceptingWalkIns)
       : Boolean(doctor.is_accepting_walk_ins);
 
-  return (
-    isActive &&
-    staffIsActive &&
-    availabilityStatus === ELIGIBLE_ASSIGNMENT_AVAILABILITY_STATUS &&
-    isAcceptingWalkIns
+  return isAcceptingWalkIns;
+}
+
+/**
+ * Single-doctor department attending constraint (executed inside an active transaction):
+ * Ensures a single_doctor department has at most one active attending doctor
+ * (availability_status IN ('available', 'busy'), dp.is_active = 1, su.is_active = 1).
+ * Note: 'busy' doctors cannot receive new automatic assignments, yet still occupy
+ * the department's single attending slot until stepping to on_break/off_duty/unavailable.
+ */
+export async function assertSingleDoctorAttendingConstraintInTx(
+  connection,
+  { branchId, departmentId, excludeDoctorProfileId = null, departmentRow = null }
+) {
+  if (!departmentId) {
+    throw new ConflictError('Doctor must belong to an active department');
+  }
+
+  let dept = departmentRow;
+  if (!dept) {
+    const [deptRows] = await connection.execute(
+      'SELECT id, branch_id, is_active, assignment_mode FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
+      [departmentId]
+    );
+    dept = deptRows[0] ?? null;
+  }
+
+  if (!dept || !dept.is_active) {
+    throw new ConflictError('Doctor must belong to an active department');
+  }
+
+  if (dept.assignment_mode !== 'single_doctor') {
+    return;
+  }
+
+  const [attendingDocs] = await connection.execute(
+    `SELECT dp.id
+       FROM doctor_profiles dp
+       INNER JOIN staff_users su ON su.id = dp.staff_user_id
+      WHERE dp.branch_id = ?
+        AND dp.department_id = ?
+        AND (? IS NULL OR dp.id != ?)
+        AND dp.is_active = 1
+        AND su.is_active = 1
+        AND dp.availability_status IN ('available', 'busy')
+      LIMIT 1
+      FOR UPDATE`,
+    [branchId, departmentId, excludeDoctorProfileId, excludeDoctorProfileId]
   );
+
+  if (attendingDocs.length > 0) {
+    throw new ConflictError(
+      'Single-doctor department already has an active attending doctor (available or busy); switch department to multi_doctor first'
+    );
+  }
 }
 
 const DOCTOR_SELECT = `
@@ -87,7 +157,8 @@ export function mapDoctorProfile(row) {
     availabilityReason: row.availability_reason ?? null,
     availabilityUpdatedAt: row.availability_updated_at ?? null,
     isAcceptingWalkIns: Boolean(row.is_accepting_walk_ins),
-    isEligibleForAssignment: isDoctorEligibleForAssignment(row),
+    isAvailableForAutoAssignment: isDoctorAvailableForAutoAssignment(row),
+    isEligibleForWalkInAssignment: isDoctorEligibleForWalkInAutoAssignment(row),
     isActive: Boolean(row.is_active),
     staffIsActive: row.staff_is_active === undefined ? Boolean(row.is_active) : Boolean(row.staff_is_active),
     createdAt: row.created_at,
@@ -132,6 +203,58 @@ export async function flagAssignedTokensReassignmentInTx(
   );
 
   return flaggedIds;
+}
+
+/**
+ * Post-commit emitter for unavailability / deactivation flagging:
+ * Sends sanitized public token updates (reassignmentRequired only, zero PII)
+ * and alerts authenticated /staff branch sockets.
+ */
+export async function notifyReassignmentRequiredPostCommit({
+  query,
+  flaggedTokenIds,
+  branchId,
+  departmentId = null,
+  doctorProfileId,
+  emitPublicQueueUpdate = defaultEmitPublicQueueUpdate,
+  emitStaffBranchAlert = defaultEmitStaffBranchAlert,
+}) {
+  if (!Array.isArray(flaggedTokenIds) || flaggedTokenIds.length === 0) {
+    return;
+  }
+
+  const placeholders = flaggedTokenIds.map(() => '?').join(', ');
+  const rows = await query(
+    `SELECT t.id, t.branch_id, t.department_id, t.token_number, t.sequence_number,
+            t.priority, t.status, t.assigned_doctor_id, t.reassignment_required,
+            t.called_at, t.started_at, t.completed_at, t.created_at,
+            d.code AS department_code, d.name AS department_name,
+            doc.full_name AS assigned_doctor_name
+       FROM tokens t
+       INNER JOIN departments d ON d.id = t.department_id
+       LEFT JOIN doctor_profiles dp ON dp.id = t.assigned_doctor_id
+       LEFT JOIN staff_users doc ON doc.id = dp.staff_user_id
+      WHERE t.id IN (${placeholders})
+      ORDER BY t.id ASC`,
+    flaggedTokenIds
+  );
+
+  for (const row of rows) {
+    if (row && row.id && row.token_number) {
+      emitPublicQueueUpdate('queue:token_updated', {
+        branchId: row.branch_id ?? branchId,
+        departmentId: row.department_id ?? departmentId,
+        token: row,
+      });
+    }
+  }
+
+  emitStaffBranchAlert('staff:reassignment_required', {
+    branchId,
+    departmentId,
+    doctorProfileId,
+    flaggedTokensCount: flaggedTokenIds.length,
+  });
 }
 
 export async function resolveDoctorAccountWithExecutor(executor, { staffUserId, branchId }) {
@@ -182,6 +305,8 @@ export function createDoctorService({
   query = defaultQuery,
   withTransaction = defaultWithTransaction,
   recordAuditLog = defaultRecordAuditLog,
+  emitPublicQueueUpdate = defaultEmitPublicQueueUpdate,
+  emitStaffBranchAlert = defaultEmitStaffBranchAlert,
   nowProvider = () => new Date(),
   defaultTimeZoneProvider = () => getBranchDefaults().defaultTimeZone,
 } = {}) {
@@ -241,7 +366,12 @@ export function createDoctorService({
       return rows.map(mapDoctorProfile);
     },
 
-    async listAssignableDoctors({ branchId: requestedBranchId, departmentId, actor }) {
+    async listAvailableDoctorsForAssignment({
+      branchId: requestedBranchId,
+      departmentId,
+      walkInOnly = false,
+      actor,
+    }) {
       const actorBranchId = actor?.branchId ?? 1;
       assertStaffBranchAccess(actorBranchId, requestedBranchId);
 
@@ -250,8 +380,10 @@ export function createDoctorService({
         'dp.is_active = 1',
         'su.is_active = 1',
         "dp.availability_status = 'available'",
-        'dp.is_accepting_walk_ins = 1',
       ];
+      if (walkInOnly) {
+        conditions.push('dp.is_accepting_walk_ins = 1');
+      }
       const params = [actorBranchId];
 
       if (departmentId !== undefined && departmentId !== null) {
@@ -294,7 +426,7 @@ export function createDoctorService({
       const actorBranchId = actor?.branchId ?? 1;
       const now = nowProvider();
 
-      await withTransaction(async (connection) => {
+      const txMeta = await withTransaction(async (connection) => {
         // Canonical lock order: branches -> departments -> staff_users -> doctor_profiles -> tokens
         const [branchRows] = await connection.execute(
           'SELECT id, timezone, is_active FROM branches WHERE id = ? LIMIT 1',
@@ -315,18 +447,21 @@ export function createDoctorService({
         const docBranchId = docLookup[0].branch_id ?? 1;
         assertStaffBranchAccess(actorBranchId, docBranchId);
 
-        if (departmentId !== undefined) {
+        const deptToLock = departmentId !== undefined ? departmentId : docLookup[0].department_id;
+        let lockedDeptRow = null;
+        if (deptToLock) {
           const [deptRows] = await connection.execute(
             'SELECT id, branch_id, is_active, assignment_mode FROM departments WHERE id = ? LIMIT 1 FOR UPDATE',
-            [departmentId]
+            [deptToLock]
           );
           if (deptRows.length === 0) {
             throw new NotFoundError('Target department not found');
           }
           assertStaffBranchAccess(actorBranchId, deptRows[0].branch_id ?? 1);
-          if (!deptRows[0].is_active) {
+          if (departmentId !== undefined && !deptRows[0].is_active) {
             throw new ConflictError('Cannot assign a doctor to an inactive department');
           }
+          lockedDeptRow = deptRows[0];
         }
 
         const [staffRows] = await connection.execute(
@@ -402,6 +537,18 @@ export function createDoctorService({
           nextAvailability = 'unavailable';
           nextReason = 'Doctor profile deactivated';
           updateAvailabilityTime = true;
+        } else if (
+          nextActive &&
+          ACTIVE_ATTENDING_AVAILABILITY_STATUSES.has(nextAvailability) &&
+          (!current.is_active ||
+            (departmentId !== undefined && Number(departmentId) !== Number(current.department_id)))
+        ) {
+          await assertSingleDoctorAttendingConstraintInTx(connection, {
+            branchId: docBranchId,
+            departmentId: nextDepartmentId,
+            excludeDoctorProfileId: doctorProfileId,
+            departmentRow: lockedDeptRow,
+          });
         }
 
         if (isActive !== undefined) {
@@ -476,6 +623,22 @@ export function createDoctorService({
           },
           connection
         );
+
+        return {
+          flaggedTokenIds,
+          branchId: docBranchId,
+          departmentId: nextDepartmentId,
+        };
+      });
+
+      await notifyReassignmentRequiredPostCommit({
+        query,
+        flaggedTokenIds: txMeta.flaggedTokenIds,
+        branchId: txMeta.branchId,
+        departmentId: txMeta.departmentId,
+        doctorProfileId,
+        emitPublicQueueUpdate,
+        emitStaffBranchAlert,
       });
 
       return mapDoctorProfile(await findByDoctorProfileId(doctorProfileId));
@@ -509,7 +672,7 @@ export function createDoctorService({
         throw new NotFoundError('Doctor profile not found');
       }
 
-      const flaggedCount = await withTransaction(async (connection) => {
+      const txResult = await withTransaction(async (connection) => {
         // Canonical lock order: branches -> departments -> staff_users -> doctor_profiles -> tokens
         const [branchRows] = await connection.execute(
           'SELECT id, timezone, is_active FROM branches WHERE id = ? LIMIT 1',
@@ -558,31 +721,13 @@ export function createDoctorService({
           throw new ConflictError('Cannot update availability for an inactive doctor profile');
         }
 
-        if (availabilityStatus === ELIGIBLE_ASSIGNMENT_AVAILABILITY_STATUS) {
-          if (!deptRow || !deptRow.is_active) {
-            throw new ConflictError('Doctor must belong to an active department to become available');
-          }
-          if (deptRow.assignment_mode === 'single_doctor') {
-            const [otherAvailableDocs] = await connection.execute(
-              `SELECT dp.id
-                 FROM doctor_profiles dp
-                 INNER JOIN staff_users su ON su.id = dp.staff_user_id
-                WHERE dp.branch_id = ?
-                  AND dp.department_id = ?
-                  AND dp.id != ?
-                  AND dp.is_active = 1
-                  AND su.is_active = 1
-                  AND dp.availability_status = 'available'
-                LIMIT 1
-                FOR UPDATE`,
-              [docBranchId, deptRow.id, resolvedDoctorId]
-            );
-            if (otherAvailableDocs.length > 0) {
-              throw new ConflictError(
-                'Single-doctor department already has an available doctor; switch department to multi_doctor first'
-              );
-            }
-          }
+        if (ACTIVE_ATTENDING_AVAILABILITY_STATUSES.has(availabilityStatus)) {
+          await assertSingleDoctorAttendingConstraintInTx(connection, {
+            branchId: docBranchId,
+            departmentId: deptRow?.id ?? null,
+            excludeDoctorProfileId: resolvedDoctorId,
+            departmentRow: deptRow,
+          });
         }
 
         const nextAcceptingWalkIns =
@@ -635,12 +780,26 @@ export function createDoctorService({
           connection
         );
 
-        return flaggedTokenIds.length;
+        return {
+          flaggedTokenIds,
+          branchId: docBranchId,
+          departmentId: deptRow?.id ?? current.department_id ?? null,
+        };
+      });
+
+      await notifyReassignmentRequiredPostCommit({
+        query,
+        flaggedTokenIds: txResult.flaggedTokenIds,
+        branchId: txResult.branchId,
+        departmentId: txResult.departmentId,
+        doctorProfileId: resolvedDoctorId,
+        emitPublicQueueUpdate,
+        emitStaffBranchAlert,
       });
 
       return {
         doctor: mapDoctorProfile(await findByDoctorProfileId(resolvedDoctorId)),
-        flaggedTokensCount: flaggedCount,
+        flaggedTokensCount: txResult.flaggedTokenIds.length,
       };
     },
   };

@@ -123,7 +123,7 @@ export function createDepartmentService({
           assignmentMode !== undefined ? assignmentMode : rows[0].assignment_mode ?? 'single_doctor';
 
         if (rows[0].assignment_mode === 'multi_doctor' && nextAssignmentMode === 'single_doctor') {
-          const [availableDocs] = await connection.execute(
+          const [attendingDocs] = await connection.execute(
             `SELECT dp.id
                FROM doctor_profiles dp
                INNER JOIN staff_users su ON su.id = dp.staff_user_id
@@ -131,13 +131,13 @@ export function createDepartmentService({
                 AND dp.department_id = ?
                 AND dp.is_active = 1
                 AND su.is_active = 1
-                AND dp.availability_status = 'available'
+                AND dp.availability_status IN ('available', 'busy')
               FOR UPDATE`,
             [deptBranchId, id]
           );
-          if (availableDocs.length > 1) {
+          if (attendingDocs.length > 1) {
             throw new ConflictError(
-              'Cannot switch department to single_doctor while more than one doctor is available for assignments'
+              'Cannot switch department to single_doctor while more than one active attending doctor is available or busy'
             );
           }
         }

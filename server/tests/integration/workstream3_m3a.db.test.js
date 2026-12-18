@@ -332,7 +332,8 @@ test('explicit availability policy (busy != available), doctor identity resoluti
     actor: { id: 1, branchId: 1, role: 'admin' },
   });
   assert.equal(gammaProfile.availabilityStatus, 'off_duty');
-  assert.equal(gammaProfile.isEligibleForAssignment, false);
+  assert.equal(gammaProfile.isAvailableForAutoAssignment, false);
+  assert.equal(gammaProfile.isEligibleForWalkInAssignment, false);
 
   // Auth login & /me hydrate doctorProfileId alongside staff_users.id
   const loginRes = await authService.loginStaff({
@@ -342,7 +343,7 @@ test('explicit availability policy (busy != available), doctor identity resoluti
   assert.equal(loginRes.user.id, 50);
   assert.equal(loginRes.user.doctorProfileId, createdDoc.doctorProfileId);
 
-  // Explicit availability policy: busy != available
+  // Explicit availability policy: busy excluded from automatic assignment eligibility
   await doctorService.updateDoctorAvailability({
     availabilityStatus: 'available',
     actor: { id: 10, branchId: 1, role: 'doctor' },
@@ -356,34 +357,98 @@ test('explicit availability policy (busy != available), doctor identity resoluti
     actor: { id: 50, branchId: 1, role: 'doctor' },
   });
 
-  const assignableNow = await doctorService.listAssignableDoctors({
+  const availableNow = await doctorService.listAvailableDoctorsForAssignment({
     departmentId: 1,
     actor: { id: 1, branchId: 1, role: 'admin' },
   });
   assert.deepEqual(
-    assignableNow.map((d) => d.staffUserId),
+    availableNow.map((d) => d.staffUserId),
     [10]
   );
 
-  // Only Alpha (10) is 'available' (Beta is 'busy' and Gamma is 'on_break'), so switching to single_doctor is permitted!
+  // Disabling walk-ins (is_accepting_walk_ins = 0) keeps operational availability intact
+  const walkInOffRes = await doctorService.updateDoctorAvailability({
+    availabilityStatus: 'available',
+    isAcceptingWalkIns: false,
+    actor: { id: 10, branchId: 1, role: 'doctor' },
+  });
+  assert.equal(walkInOffRes.doctor.availabilityStatus, 'available');
+  assert.equal(walkInOffRes.doctor.isAcceptingWalkIns, false);
+  assert.equal(walkInOffRes.doctor.isAvailableForAutoAssignment, true);
+  assert.equal(walkInOffRes.doctor.isEligibleForWalkInAssignment, false);
+
+  const opAvailable = await doctorService.listAvailableDoctorsForAssignment({
+    departmentId: 1,
+    walkInOnly: false,
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+  assert.deepEqual(
+    opAvailable.map((d) => d.staffUserId),
+    [10]
+  );
+  const walkInEligible = await doctorService.listAvailableDoctorsForAssignment({
+    departmentId: 1,
+    walkInOnly: true,
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+  assert.deepEqual(walkInEligible, []);
+
+  // Re-enable walk-ins for Alpha (10); Alpha ('available') + Beta ('busy') = 2 active attending doctors
+  await doctorService.updateDoctorAvailability({
+    availabilityStatus: 'available',
+    isAcceptingWalkIns: true,
+    actor: { id: 10, branchId: 1, role: 'doctor' },
+  });
+
+  // Multi-doctor cannot switch to single_doctor while Alpha ('available') and Beta ('busy') both actively attend
+  await assert.rejects(
+    () =>
+      departmentService.updateDepartment({
+        id: 1,
+        assignmentMode: 'single_doctor',
+        actor: { id: 1, branchId: 1, role: 'admin' },
+      }),
+    ConflictError
+  );
+
+  // Alpha steps off to 'on_break', leaving only Beta ('busy') attending -> switch to single_doctor succeeds
+  await doctorService.updateDoctorAvailability({
+    availabilityStatus: 'on_break',
+    actor: { id: 10, branchId: 1, role: 'doctor' },
+  });
   await departmentService.updateDepartment({
     id: 1,
     assignmentMode: 'single_doctor',
     actor: { id: 1, branchId: 1, role: 'admin' },
   });
 
-  // In single_doctor mode, Beta ('busy') cannot also mark 'available' while Alpha is 'available'
+  // In single_doctor mode, Beta ('busy') still occupies the attending slot:
+  // Gamma cannot become 'available' while Beta is 'busy'
   await assert.rejects(
     () =>
       doctorService.updateDoctorAvailability({
         availabilityStatus: 'available',
-        actor: { id: 2, branchId: 1, role: 'doctor' },
+        actor: { id: 50, branchId: 1, role: 'doctor' },
       }),
     ConflictError
   );
 
-  // Test existing single-doctor department runtime compatibility after 004:
-  // Issue CARD-001 (dept 2, single_doctor) and have Gamma (in CARD? Create a new CARD doctor to verify clean FK!)
+  // Once Beta steps to 'on_break', Alpha can become 'available'
+  await doctorService.updateDoctorAvailability({
+    availabilityStatus: 'on_break',
+    actor: { id: 2, branchId: 1, role: 'doctor' },
+  });
+  await doctorService.updateDoctorAvailability({
+    availabilityStatus: 'available',
+    actor: { id: 10, branchId: 1, role: 'doctor' },
+  });
+
+  // Bring isolated DB up to 005 after verifying 004 schema/policy behavior above so tokenService works on current code
+  const sql005 = await fs.readFile(path.join(migrationsDir, '005_workstream3_assignment.sql'), 'utf8');
+  await adminConn.query(sql005);
+
+  // Test existing single-doctor department runtime compatibility after 004/005:
+  // Issue CARD-001 (dept 2, single_doctor) while doctor is off_duty (unassigned fallback), then set available and call-next!
   const cardDoc = await authService.createStaffUser({
     fullName: 'Dr. Delta Card',
     email: 'delta@test.local',
@@ -403,6 +468,12 @@ test('explicit availability policy (busy != available), doctor identity resoluti
   assert.equal(issuedCard.tokenNumber, 'CARD-001');
   assert.equal(issuedCard.assignedDoctorId, null);
 
+  await doctorService.updateDoctorAvailability({
+    availabilityStatus: 'available',
+    isAcceptingWalkIns: true,
+    actor: { id: cardDoc.id, branchId: 1, role: 'doctor' },
+  });
+
   // Doctor claims waiting token via callNextToken -> must assign doctor_profiles.id, NEVER staff_users.id
   const calledCard = await tokenService.callNextToken({
     departmentId: 2,
@@ -417,6 +488,8 @@ test('explicit availability policy (busy != available), doctor identity resoluti
   assert.equal(trackedCard.token.assignedDoctorName, 'Dr. Delta Card');
   assert.equal('patient_phone' in trackedCard.token, false);
 
+  // Alpha needs Beta back to 'busy' only after Alpha finishes — first set Beta 'busy' while Alpha 'on_break'
+  // Wait: Alpha is currently 'available' with waiting GEN-001, and Beta is 'on_break' with called GEN-002.
   // Alpha marks unavailable -> waiting GEN-001 flagged without modifying assigned_doctor_id
   const alphaAccount = await doctorService.resolveDoctorAccount(10, 1);
   const availRes = await doctorService.updateDoctorAvailability({
@@ -458,4 +531,115 @@ test('explicit availability policy (busy != available), doctor identity resoluti
   assert.equal(betaTokenAfter[0].assigned_doctor_id, betaAccount.doctorProfileId);
   assert.equal(betaTokenAfter[0].reassignment_required, 1);
   assert.equal(betaTokenAfter[0].reassignment_reason, 'Staff account deactivated');
+});
+
+test('concurrent doctor availability updates cannot violate single_doctor attending constraint in MySQL', async () => {
+  const writeAudit = (entry, conn) =>
+    conn
+      ? recordAuditLog(entry, conn)
+      : recordAuditLog(entry, { execute: async (sql, params) => [await query(sql, params)] });
+
+  const authService = createAuthService({
+    query,
+    withTransaction,
+    recordAuditLog: writeAudit,
+  });
+  const branchSvc = createBranchService({
+    query,
+    branchDefaultsProvider: () => ({ defaultBranchCode: 'MAIN', defaultTimeZone: 'Asia/Kolkata' }),
+  });
+  const departmentService = createDepartmentService({
+    query,
+    withTransaction,
+    recordAuditLog: writeAudit,
+    branchService: branchSvc,
+  });
+  const doctorService = createDoctorService({
+    query,
+    withTransaction,
+    recordAuditLog: writeAudit,
+  });
+
+  const orthoDept = await departmentService.createDepartment({
+    code: 'ORTH',
+    name: 'Orthopedics',
+    assignmentMode: 'single_doctor',
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+
+  const doc1 = await authService.createStaffUser({
+    fullName: 'Dr. Ortho One',
+    email: 'ortho1@test.local',
+    password: 'Password123!',
+    role: 'doctor',
+    departmentId: orthoDept.id,
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+  const doc2 = await authService.createStaffUser({
+    fullName: 'Dr. Ortho Two',
+    email: 'ortho2@test.local',
+    password: 'Password123!',
+    role: 'doctor',
+    departmentId: orthoDept.id,
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+
+  // Race 1: both attempt 'available' concurrently in a single_doctor department
+  const raceAvailable = await Promise.allSettled([
+    doctorService.updateDoctorAvailability({
+      availabilityStatus: 'available',
+      actor: { id: doc1.id, branchId: 1, role: 'doctor' },
+    }),
+    doctorService.updateDoctorAvailability({
+      availabilityStatus: 'available',
+      actor: { id: doc2.id, branchId: 1, role: 'doctor' },
+    }),
+  ]);
+
+  assert.equal(raceAvailable.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(
+    raceAvailable.filter((r) => r.status === 'rejected' && r.reason instanceof ConflictError).length,
+    1
+  );
+
+  // Reset both to off_duty
+  await doctorService.updateDoctorAvailability({
+    targetDoctorProfileId: doc1.doctorProfileId,
+    availabilityStatus: 'off_duty',
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+  await doctorService.updateDoctorAvailability({
+    targetDoctorProfileId: doc2.doctorProfileId,
+    availabilityStatus: 'off_duty',
+    actor: { id: 1, branchId: 1, role: 'admin' },
+  });
+
+  // Race 2: one marks 'busy' while the other concurrently marks 'available' in single_doctor department
+  const raceBusyVsAvailable = await Promise.allSettled([
+    doctorService.updateDoctorAvailability({
+      availabilityStatus: 'busy',
+      actor: { id: doc1.id, branchId: 1, role: 'doctor' },
+    }),
+    doctorService.updateDoctorAvailability({
+      availabilityStatus: 'available',
+      actor: { id: doc2.id, branchId: 1, role: 'doctor' },
+    }),
+  ]);
+
+  assert.equal(raceBusyVsAvailable.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(
+    raceBusyVsAvailable.filter((r) => r.status === 'rejected' && r.reason instanceof ConflictError)
+      .length,
+    1
+  );
+
+  const activeAttending = await query(
+    `SELECT id, availability_status
+       FROM doctor_profiles
+      WHERE department_id = ?
+        AND is_active = 1
+        AND availability_status IN ('available', 'busy')`,
+    [orthoDept.id]
+  );
+  assert.equal(activeAttending.length, 1);
 });

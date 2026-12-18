@@ -20,6 +20,8 @@ export const issueTokenSchema = {
       .trim()
       .regex(/^[0-9+\-\s()]{7,20}$/, 'Invalid phone number format'),
     priority: z.enum(TOKEN_PRIORITIES).default('normal'),
+    preferredDoctorId: z.coerce.number().int().positive().nullable().optional(),
+    assignedDoctorId: z.coerce.number().int().positive().nullable().optional(),
     notes: z.string().trim().max(500).optional(),
   }),
 };
@@ -28,6 +30,11 @@ export const listStaffTokensSchema = {
   query: z.object({
     branchId: z.coerce.number().int().positive().optional(),
     departmentId: z.coerce.number().int().positive().optional(),
+    assignedDoctorId: z.coerce.number().int().positive().optional(),
+    reassignmentRequired: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((val) => (val === undefined ? undefined : val === 'true')),
     status: z.enum(TOKEN_STATUSES).optional(),
     date: z
       .string()
@@ -70,6 +77,7 @@ export const callNextTokenSchema = {
   body: z.object({
     branchId: z.coerce.number().int().positive().optional(),
     departmentId: z.coerce.number().int().positive(),
+    doctorId: z.coerce.number().int().positive().optional(),
   }),
 };
 
@@ -77,9 +85,35 @@ export const updateTokenStatusSchema = {
   params: z.object({
     id: z.coerce.number().int().positive(),
   }),
+  body: z
+    .object({
+      status: z.enum(TOKEN_STATUSES),
+      notes: z.string().trim().max(500).optional(),
+      assignedDoctorId: z.any().optional(),
+    })
+    .superRefine((data, ctx) => {
+      if (data.assignedDoctorId !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['assignedDoctorId'],
+          message: 'Use PATCH /api/tokens/:id/reassign with a reason to change doctor assignment',
+        });
+      }
+    }),
+};
+
+export const reassignTokenSchema = {
+  params: z.object({
+    id: z.coerce.number().int().positive(),
+  }),
   body: z.object({
-    status: z.enum(TOKEN_STATUSES),
-    assignedDoctorId: z.coerce.number().int().positive().nullable().optional(),
-    notes: z.string().trim().max(500).optional(),
+    toDoctorId: z.coerce.number().int().positive(),
+    reason: z.string().trim().min(3).max(255),
+  }),
+};
+
+export const tokenIdParamSchema = {
+  params: z.object({
+    id: z.coerce.number().int().positive(),
   }),
 };

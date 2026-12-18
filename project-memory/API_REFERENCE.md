@@ -1,6 +1,6 @@
 # API Reference
 
-> **Runtime Note (2026-12-11):** Live DB `mediqueue` is at migration `003` (WS1 & WS2 active on port `5000`). Read-only health/auth checks passed; live mutating auth endpoints (`login`, `logout`, `logout-all`, `change-password`, `PATCH /api/staff/:id/password`, `revoke-tokens`, `PATCH /api/staff/:id/status`) have not yet been manually tested against live `mediqueue` (verified on isolated DB in `workstream2.db.test.js`).
+> **Runtime Note (2026-12-18):** Live DB `mediqueue` is at migration `004`. Milestone 3B endpoints/behaviors (`preferredDoctorId`/`assignedDoctorId` on `POST /api/tokens`, `PATCH /api/tokens/:id/reassign`, `GET /api/tokens/:id/reassignments`, doctor isolation, and `/staff` Socket.IO namespace) are implemented in code and verified against isolated MySQL (`005_workstream3_assignment.sql` not yet applied live).
 
 ## Conventions
 - **Base Prefix:** `/api`
@@ -129,20 +129,29 @@
 
 ### `GET /api/tokens`
 - **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (branch-scoped)
-- **Query:** `branchId?`, `departmentId?`, `status?`, `date?` (`YYYY-MM-DD`; doctors with an assigned `departmentId` are scoped to their department)
+- **Query:** `branchId?`, `departmentId?`, `assignedDoctorId?`, `reassignmentRequired?`, `status?`, `date?` (`YYYY-MM-DD`; doctors are department-scoped and restricted to their own `doctor_profiles.id` queue in `multi_doctor` departments)
 - **Response (`200 OK`):** `{ tokens: [...] }`
 
 ### `POST /api/tokens`
 - **Auth:** `authenticate` + `authorize('admin', 'receptionist')` (branch-scoped)
-- **Request Body:** `{ branchId?, departmentId, patientName, patientPhone, priority?, notes? }`
-- **Response (`201 Created`):** `{ token }` (runs inside `withTransaction` locking `departments` then `queue_counters`, records `TOKEN_ISSUED` audit log, emits sanitized `queue:token_issued`)
+- **Request Body:** `{ branchId?, departmentId, patientName, patientPhone, priority?, preferredDoctorId?, assignedDoctorId?, notes? }` (`assignedDoctorId` receptionist/admin override preserves `preferredDoctorId`; `is_accepting_walk_ins = 0` enforced for both preferred and manual override; `'busy'` allowed explicitly, excluded from auto-assign; `multi_doctor` requires eligible doctor when auto-assigning)
+- **Response (`201 Created`):** `{ token }` (runs inside `withTransaction` in canonical lock order `departments` -> `doctor_profiles` -> `queue_counters` -> `tokens`, records `TOKEN_ISSUED` audit log, emits sanitized `queue:token_issued`)
 
 ### `POST /api/tokens/call-next`
 - **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (branch-scoped)
-- **Request Body:** `{ branchId?, departmentId }`
-- **Response (`200 OK`):** `{ token }` (locks next waiting token by priority/sequence inside `withTransaction`, emits sanitized `queue:token_updated`; multi-doctor `doctor_profiles` isolation pending in Workstream 3)
+- **Request Body:** `{ branchId?, departmentId, doctorId? }` (doctor callers must have `availability_status = 'available'`; `multi_doctor` filters by canonical `doctor_profiles.id` and `reassignment_required = 0`, and requires `doctorId` for receptionists/admins)
+- **Response (`200 OK`):** `{ token }`
 
 ### `PATCH /api/tokens/:id/status`
 - **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')`
-- **Request Body:** `{ status, assignedDoctorId?, notes? }` (validates state machine transitions & doctor RBAC scope; records `TOKEN_STATUS_UPDATED` audit log; emits sanitized `queue:token_updated`)
+- **Request Body:** `{ status, notes? }` (`assignedDoctorId` bypass forbidden/400; `receptionist` receives `403` on `in_consultation`/`completed`; `reassignment_required = 1` blocks progression except `cancelled`; doctors cannot alter another doctor's token)
 - **Response (`200 OK`):** `{ token }`
+
+### `PATCH /api/tokens/:id/reassign`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist')` (`doctor` receives `403`)
+- **Request Body:** `{ toDoctorId, reason }`
+- **Response (`200 OK`):** `{ token, reassignment }` (preserves `preferred_doctor_id`, transitions `called -> waiting` & clears `called_at`, clears `reassignment_required`, inserts immutable `token_reassignments` + `TOKEN_REASSIGNED` audit, emits sanitized `queue:token_updated`)
+
+### `GET /api/tokens/:id/reassignments`
+- **Auth:** `authenticate` + `authorize('admin', 'receptionist', 'doctor')` (doctors in `multi_doctor` restricted to assigned/historical tokens)
+- **Response (`200 OK`):** `{ reassignments: [...] }`
